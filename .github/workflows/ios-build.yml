@@ -16,7 +16,9 @@ jobs:
   core-test:
     # The stock counter's Swift core against the Python reference (tools/stockcount), plus the
     # app's own stock self-test, on the macOS command line. Independent of the app build.
-    runs-on: macos-latest
+    # It needs only swiftc and Python, so it runs on an Intel runner: when the arm64 macOS
+    # runners are short, GitHub cancels queued jobs after 15 minutes ("not acquired by Runner").
+    runs-on: macos-26-intel
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -26,7 +28,8 @@ jobs:
           python-version: "3.12"
 
       - name: Python packages
-        run: python -m pip install --quiet numpy scipy
+        # wheels only: on an Intel Mac the newest release may ship no wheel, and a source build takes long
+        run: "python -m pip install --quiet --only-binary=:all: numpy scipy"
 
       - name: Fixtures from the Python reference
         working-directory: tools/stockcount

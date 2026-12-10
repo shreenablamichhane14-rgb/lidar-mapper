@@ -85,6 +85,31 @@ def same(what, got, want):
     print(what, '->', got if got == want else f'{got}, expected {want}')
     return got == want
 
+def low_pile_depth():
+    """A pile 0.2 m high on a floor, as the LiDAR sees it: 64 x 48 depth pixels, the floor 0.25 m
+    below the camera, the pile's face 1 m away in rows 26 to 35 and columns 20 to 43."""
+    w, h = 64, 48
+    depth = np.zeros((h, w), dtype=np.float32)
+    for v in range(26, h):
+        depth[v, :] = 0.25 * 50 / (v + 0.5 - 24)
+    depth[26:36, 20:44] = 1.0
+    return depth.astype(np.float64), np.array([[50.0, 0, 32.0], [0, 50.0, 24.0], [0, 0, 1.0]])
+
+
+def plane_checks():
+    """The plane fit of a photo on a low pile that stands on a floor (StockSelfTest 7). Most
+    LiDAR points of the box lie on the floor, so the plain fit takes the floor; with the tilt
+    limit of a photo it takes the pile's face."""
+    depth, Kd = low_pile_depth()
+    box = (12.0, 24.0, 52.0, 48.0)
+    plain = sc.plane_from_depth(depth, Kd, box)
+    ok = same("plane without a tilt limit is the floor", bool(plain.from_depth and abs(plain.normal[1]) > 0.99), True)
+    limited = sc.plane_from_depth(depth, Kd, box, max_tilt_deg=sc.PLANE_MAX_TILT_DEG)
+    ok &= same("plane with the tilt limit is the pile's face",
+               bool(limited.from_depth and abs(limited.normal[2]) > 0.99 and abs(limited.d - 1.0) < 0.01), True)
+    return ok
+
+
 def counter_checks():
     ok = True
     for name, sheets, seams, on, want in FILLS:
@@ -112,4 +137,6 @@ if __name__ == "__main__":
     ok &= r.count == 14 and abs(r.thickness_mm - 5) <= 0.3
     # The LiDAR fill, the stack rows and the count along single lines (StockSelfTest 6).
     ok &= counter_checks()
+    # The plane fit of a photo on a low pile (StockSelfTest 7).
+    ok &= plane_checks()
     print('ALL OK' if ok else 'FAIL')

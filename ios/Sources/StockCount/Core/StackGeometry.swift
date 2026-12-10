@@ -153,6 +153,8 @@ enum StackGeometry {
         static let stackMarginMM = 40.0    // background kept beyond each end of the stack found
         static let stackMinMM = 15.0       // shorter than this is no stack
         static let stackInside = 0.5       // the stack found is taken whole when at least this share of it lies in the box
+        static let planeMaxTiltDeg = 60.0  // a face seen flatter than this cannot be counted: a floor, a shelf or the top of the pile is not taken for it
+        static let tiltWarnDeg = 40.0      // beyond this the sheet edges are seen from the side: say so, and never high
         static let stackRaggedMM = 60.0    // a ragged end reaches at most this far past the rows that are surely stack
         static let endSeenMM = 10.0        // this much past an end must be in the picture, and off the plane, for the end to be seen
         static let airMax = 0.07           // sheets lying on each other leave up to this much air (share of the height)
@@ -277,7 +279,8 @@ enum StackGeometry {
     /// points are drawn and how much each one on the plane counts. Without them, or when their
     /// number does not fit the box, every point counts the same.
     static func planeFromDepth(_ depth: DepthImage, intrinsics K: CameraIntrinsics, roi: StackRect,
-                               iterations: Int = 300, seed: UInt64 = 7, weights: [Double]? = nil) -> StackPlane {
+                               iterations: Int = 300, seed: UInt64 = 7, weights: [Double]? = nil,
+                               maxTiltDeg: Double? = nil) -> StackPlane {
         let box = depthBox(depth, roi: roi)
         let x0 = box.x0, y0 = box.y0, x1 = box.x1, y1 = box.y1
         var boxWeights: [Double] = []
@@ -338,6 +341,11 @@ enum StackGeometry {
             cdf[p] = running
         }
         let total = cdf[count - 1]
+        // The person points the phone at the sheet edges. A plane seen almost edge-on (the floor
+        // in front of a low pile, a shelf, the top of the pile) is not that face: on such a plane
+        // the box would cover metres. With maxTiltDeg, such a plane is not taken.
+        let ray = simd_normalize(SIMD3<Double>((Double(x0 + x1) / 2 - K.cx) / K.fx, (Double(y0 + y1) / 2 - K.cy) / K.fy, 1.0))
+        let cosMax: Double = maxTiltDeg.map { cos($0 * .pi / 180) } ?? -1.0
         var rng = StackRandom(seed: seed)
         var bestN = SIMD3<Double>(0, 0, -1), bestD = zmed, bestIn = -1.0
         var found = false
@@ -353,6 +361,7 @@ enum StackGeometry {
             let ln = simd_length(n)
             if ln < 1e-9 { continue }
             n /= ln
+            if abs(simd_dot(n, ray)) < cosMax { continue }
             let d = -simd_dot(n, pts[i])
             var inl = 0.0
             for p in 0..<count where abs(simd_dot(n, pts[p]) + d) < tol { inl += wts[p] }
@@ -992,7 +1001,7 @@ enum StackGeometry {
         if let depth = s.depth, let Kd = s.depthIntrinsics {
             let roiD = mapRect(s.roi, from: K, to: Kd)
             let detail = detailWeights(s.gray, intrinsics: K, depthIntrinsics: Kd, box: depthBox(depth, roi: roiD))
-            plane = planeFromDepth(depth, intrinsics: Kd, roi: roiD, weights: detail)
+            plane = planeFromDepth(depth, intrinsics: Kd, roi: roiD, weights: detail, maxTiltDeg: Tuning.planeMaxTiltDeg)
         }
         // The middle of the stack face found by the LiDAR, in photo pixels.
         var focus: SIMD2<Double>?
@@ -1042,6 +1051,10 @@ enum StackGeometry {
             count.reasons.append(StockCopy.noDepth)
         } else if onFace == nil {
             count.reasons.append(StockCopy.depthIgnored)
+        }
+        if plane.fromDepth, rect.tiltDeg > Tuning.tiltWarnDeg {
+            count.reasons.append(StockCopy.tiltedView(rect.tiltDeg))
+            if count.confidence == .high { count.confidence = .medium }
         }
         var heightSheets: ClosedRange<Int>?
         if let found = span {

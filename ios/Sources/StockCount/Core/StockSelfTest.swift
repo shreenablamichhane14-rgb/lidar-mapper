@@ -139,6 +139,39 @@ enum StockSelfTest {
         // 6. The LiDAR fill, the stack rows per slot and the count along single lines.
         failures += counterChecks()
         failures += sampleChecks()
+        // 7. The plane fit of a photo on a low pile that stands on a floor.
+        failures += planeChecks()
+        return failures
+    }
+
+    /// A pile 0.2 m high on a floor, as the LiDAR sees it: 64 x 48 depth pixels, the floor
+    /// 0.25 m below the camera, the pile's face 1 m away in rows 26 to 35 and columns 20 to 43.
+    /// Most LiDAR points of the box lie on the floor, so the plain fit takes the floor; with the
+    /// tilt limit of a photo it takes the pile's face. tools/stockcount/selftest_proto.py checks
+    /// the same scene.
+    static func planeChecks() -> [String] {
+        var failures: [String] = []
+        let w = 64, h = 48
+        var depth = [Float](repeating: 0, count: w * h)
+        for v in 26..<h {
+            let ground = Float(0.25 * 50 / (Double(v) + 0.5 - 24))
+            for u in 0..<w {
+                let onPile = v < 36 && u >= 20 && u < 44
+                depth[v * w + u] = onPile ? Float(1.0) : ground
+            }
+        }
+        let image = DepthImage(width: w, height: h, depth: depth, confidence: nil)
+        let K = CameraIntrinsics(fx: 50, fy: 50, cx: 32, cy: 24)
+        let box = StackRect(x0: 12, y0: 24, x1: 52, y1: 48)
+        let plain = StackGeometry.planeFromDepth(image, intrinsics: K, roi: box)
+        if !plain.fromDepth || abs(plain.normal.y) <= 0.99 {
+            failures.append("plane without a tilt limit: normal \(plain.normal), expected the floor")
+        }
+        let limited = StackGeometry.planeFromDepth(image, intrinsics: K, roi: box,
+                                                   maxTiltDeg: StackGeometry.Tuning.planeMaxTiltDeg)
+        if !limited.fromDepth || abs(limited.normal.z) <= 0.99 || abs(limited.d - 1.0) >= 0.01 {
+            failures.append("plane with the tilt limit: normal \(limited.normal), d \(limited.d), expected the pile's face 1 m away")
+        }
         return failures
     }
 

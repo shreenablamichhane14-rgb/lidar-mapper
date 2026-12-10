@@ -5,6 +5,9 @@ import Foundation
 extension StockCopy {
     static let stackCut = "The stack face runs to the edge of the picture, so only the sheets inside the box were counted. If the stack is taller than the box, step back and take it again."
     static let beyondBox = "The stack face goes on beyond the box. Only the sheets inside the box were counted."
+    static func tiltedView(_ degrees: Double) -> String {
+        "The phone is at a slant of \(Int(degrees.rounded())) degrees to the sheet edges. Hold it square in front of them and take it again."
+    }
 
     /// Sheets the slot model dropped but the LiDAR puts on the stack.
     static func fromFace(_ n: Int) -> String {

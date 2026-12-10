@@ -11,7 +11,8 @@ when the build succeeded.
   python tools/ci.py --trigger  # workflow_dispatch on main, then watch
   python tools/ci.py --errors-only   # print errors and exit non-zero, never download
 
-Exit codes: 0 build succeeded, 1 build failed (errors printed), 2 could not find or reach the run.
+Exit codes: 0 every job passed, 1 the app did not build (errors printed), 2 could not find or
+reach the run, 3 the app was built and downloaded but a test job failed or was cancelled.
 """
 from __future__ import annotations
 
@@ -156,16 +157,28 @@ def main() -> int:
     log_dir = download(run_id, "build-log", dest)
     log = (log_dir / "build.log") if log_dir else None
 
-    if conclusion == "success":
-        print("BUILD SUCCEEDED")
-        if args.errors_only:
+    # The app is built by the job "build"; the other jobs test it. A run can end as a failure
+    # with the app built: a test failed, or GitHub found no free macOS runner for a test job and
+    # cancelled it. The IPA is then still good to download, and the tests are reported apart.
+    jobs = {j.get("name", "?"): (j.get("conclusion") or j.get("status") or "?") for j in info.get("jobs", [])}
+    not_passed = {n: c for n, c in jobs.items() if n != "build" and c not in ("success", "skipped")}
+    if conclusion == "success" or jobs.get("build") == "success":
+        print("BUILD SUCCEEDED" if not not_passed else
+              "APP BUILT, tests not passed: " + ", ".join(f"{n} {c}" for n, c in not_passed.items()))
+        if not args.errors_only:
+            ipa_dir = download(run_id, "Mapper-ipa", dest)
+            if ipa_dir:
+                ipa = ipa_dir / "Mapper.ipa"
+                shutil.copy(ipa, DESKTOP_IPA)
+                print(f"IPA: {ipa} ({ipa.stat().st_size // 1024} KB) -> {DESKTOP_IPA}")
+        if not not_passed:
             return 0
-        ipa_dir = download(run_id, "Mapper-ipa", dest)
-        if ipa_dir:
-            ipa = ipa_dir / "Mapper.ipa"
-            shutil.copy(ipa, DESKTOP_IPA)
-            print(f"IPA: {ipa} ({ipa.stat().st_size // 1024} KB) -> {DESKTOP_IPA}")
-        return 0
+        if all(c == "cancelled" for c in not_passed.values()):
+            print("cancelled test jobs usually mean GitHub had no free macOS runner (annotation: 'not acquired by Runner').")
+            print(f"run them again: gh run rerun {run_id} --failed")
+        else:
+            print(gh("run", "view", str(run_id), "--log-failed", check=False)[-3000:])
+        return 3
 
     print(f"BUILD {str(conclusion).upper()} (run {run_id})")
     if log and log.exists():

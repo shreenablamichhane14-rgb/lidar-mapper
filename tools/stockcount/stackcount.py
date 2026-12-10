@@ -108,6 +108,8 @@ STACK_RAGGED_MM = 60.0     # a ragged end reaches at most this far past the rows
 END_SEEN_MM = 10.0         # this much past an end must be in the picture, and off the plane, for the end to be seen
 END_ROWS = 3               # rows at each end of the face that must be off the stack for it to be seen whole
 STACK_INSIDE = 0.5         # the stack found is taken whole when at least this share of it lies in the box
+PLANE_MAX_TILT_DEG = 60.0  # a face seen flatter than this cannot be counted: a floor, a shelf or the top of the pile is not taken for it
+TILT_WARN_DEG = 40.0       # beyond this the sheet edges are seen from the side: say so, and never high
 AIR_MAX = 0.07             # sheets lying on each other leave up to this much air (share of the height)
 HEIGHT_SLACK = 1           # the count may leave the range the height gives by this many sheets
 
@@ -1046,10 +1048,12 @@ class SplitMix64:
 
 def plane_from_depth(depth: np.ndarray, Kd: np.ndarray, roi_d: tuple[float, float, float, float],
                      conf: np.ndarray | None = None, rng=None,
-                     iterations: int = 300, weights: np.ndarray | None = None) -> PlaneFit:
+                     iterations: int = 300, weights: np.ndarray | None = None,
+                     max_tilt_deg: float | None = None) -> PlaneFit:
     """RANSAC plane through the LiDAR points of the box, refined by PCA. `weights` (one per depth
     pixel of the box, from detail_weights) decide which points are drawn and how much each one
-    on the plane counts."""
+    on the plane counts. With `max_tilt_deg`, a plane seen flatter than that from the middle of
+    the box is not taken, however many points lie on it."""
     rng = rng or SplitMix64(7)
     x0, y0, x1, y1 = depth_box(depth, roi_d)
     vs, us = np.mgrid[y0:y1, x0:x1]
@@ -1070,6 +1074,12 @@ def plane_from_depth(depth: np.ndarray, Kd: np.ndarray, roi_d: tuple[float, floa
     zmed = float(z[order][min(len(z) - 1, int(np.searchsorted(cz, 0.5 * cz[-1])))])
     tol = max(0.006, 0.012 * zmed)
     cdf = np.cumsum(wts)
+    # The person points the phone at the sheet edges. A plane seen almost edge-on (the floor in
+    # front of a low pile, a shelf, the top of the pile) is not that face: on such a plane the
+    # box would cover metres.
+    ray = np.array([((x0 + x1) / 2 - Kd[0, 2]) / Kd[0, 0], ((y0 + y1) / 2 - Kd[1, 2]) / Kd[1, 1], 1.0])
+    ray /= np.linalg.norm(ray)
+    cos_max = math.cos(math.radians(max_tilt_deg)) if max_tilt_deg is not None else -1.0
     best_n, best_d, best_in = None, 0.0, -1.0
     for _ in range(iterations):
         i, j, k = (min(len(pts) - 1, int(np.searchsorted(cdf, r * cdf[-1], side="right"))) for r in rng.random(3))
@@ -1081,6 +1091,8 @@ def plane_from_depth(depth: np.ndarray, Kd: np.ndarray, roi_d: tuple[float, floa
         if ln < 1e-9:
             continue
         n /= ln
+        if abs(float(n @ ray)) < cos_max:
+            continue
         d = -float(n @ a)
         inl = float(wts[np.abs(pts @ n + d) < tol].sum())
         if inl > best_in:
@@ -1596,6 +1608,11 @@ def map_rect(roi: tuple[float, float, float, float], K: np.ndarray, Kd: np.ndarr
     return min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])
 
 
+def tilt_reason(tilt_deg: float) -> str:
+    return (f"The phone is at a slant of {tilt_deg:.0f} degrees to the sheet edges. "
+            "Hold it square in front of them and take it again.")
+
+
 def analyze_shot(gray: np.ndarray, K: np.ndarray, depth: np.ndarray | None, Kd: np.ndarray | None,
                  roi: tuple[float, float, float, float], material: str = "plywood",
                  known_t: float | None = None, conf: np.ndarray | None = None,
@@ -1605,7 +1622,8 @@ def analyze_shot(gray: np.ndarray, K: np.ndarray, depth: np.ndarray | None, Kd: 
     if depth is not None and Kd is not None:
         roi_d = map_rect(roi, K, Kd)
         plane = plane_from_depth(depth, Kd, roi_d, conf,
-                                 weights=detail_weights(gray, K, Kd, depth_box(depth, roi_d)))
+                                 weights=detail_weights(gray, K, Kd, depth_box(depth, roi_d)),
+                                 max_tilt_deg=PLANE_MAX_TILT_DEG)
     else:
         plane = PlaneFit(np.array([0, 0, -1.0]), 1.0, 0.0, 0.0, False)
     focus = None
@@ -1642,6 +1660,10 @@ def analyze_shot(gray: np.ndarray, K: np.ndarray, depth: np.ndarray | None, Kd: 
                        stack_rows=core)
     if not plane.from_depth:
         res.reasons.append("No usable LiDAR depth here, so the thickness is a guess. The count does not need it.")
+    elif rect.tilt_deg > TILT_WARN_DEG:
+        res.reasons.append(tilt_reason(rect.tilt_deg))
+        if res.confidence == "high":
+            res.confidence = "medium"
     by_height = None
     if span is not None:
         if span.beyond_box:
