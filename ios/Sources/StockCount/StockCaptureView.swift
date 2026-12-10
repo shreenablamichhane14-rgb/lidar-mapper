@@ -17,12 +17,19 @@ struct StockReviewModel: Identifiable {
     var photoData: Data?
     var geometry: [String: Double] = [:]
     var depth: DepthImage? = nil
+    /// The thickness list the count snapped to.
+    var catalog: [Double] = []
+    /// The same face counted with Auto thickness (test stacks, when a thickness was chosen).
+    var autoCount: StackCount? = nil
+    /// Raw sweep frames and sweep.json (test stacks), in a temporary folder.
+    var sweepDir: URL? = nil
 }
 
 /// Runs the counter on a photo (off the main thread).
 enum StockPhotoAnalysis {
     /// `roi` is the guide box as a normalized rectangle (0..1) of the sensor image.
-    static func run(photo: StackPhoto, roi: CGRect, material: StockMaterial, knownThickness: Double?, catalog: [Double]) -> StockReviewModel? {
+    static func run(photo: StackPhoto, roi: CGRect, material: StockMaterial, knownThickness: Double?, catalog: [Double],
+                    alsoAuto: Bool = false) -> StockReviewModel? {
         let W = CGFloat(photo.image.width), H = CGFloat(photo.image.height)
         let roiPx = CGRect(x: roi.minX * W, y: roi.minY * H, width: roi.width * W, height: roi.height * H)
         let crop = roiPx.insetBy(dx: -0.03 * W, dy: -0.03 * H)
@@ -40,6 +47,16 @@ enum StockPhotoAnalysis {
         let ms = (CACurrentMediaTime() - t0) * 1000
         let c = shot.count
         LogStore.shared.write("photo count: \(c.count) \(c.bundleCounts) \(c.confidence.rawValue), pitch \(String(format: "%.2f", c.thicknessMM)) mm, snapped \(c.snappedMM ?? -1), face \(shot.rect.face.width)x\(shot.rect.face.height), sY \(String(format: "%.3f", shot.rect.sY)), dist \(String(format: "%.2f", shot.rect.distanceM)) m, tilt \(String(format: "%.0f", shot.rect.tiltDeg)), plane \(shot.plane.fromDepth) inliers \(String(format: "%.2f", shot.plane.inliers)) rms \(String(format: "%.1f", shot.plane.rmsMM)) mm, edge score \(String(format: "%.2f", shot.edgeScore)), on-face \(shot.onFace.map { "\($0.filter { $0 }.count)/\($0.count)" } ?? "none"), \(Int(ms)) ms", category: "stock")
+        // Test stacks: the same face counted with Auto thickness too, to see whether the chosen
+        // thickness was right and how Auto does on real sheets.
+        var autoCount: StackCount?
+        if alsoAuto, knownThickness != nil {
+            let a = StackAnalyzer.analyze(StackAnalyzer.Input(face: shot.rect.face, cb: shot.rect.cb, cr: shot.rect.cr, sY: shot.rect.sY,
+                                                              sX: shot.rect.sX, material: material, knownThickness: nil,
+                                                              catalog: catalog, onFace: shot.onFace))
+            LogStore.shared.write("photo count auto: \(a.count) \(a.confidence.rawValue), pitch \(String(format: "%.2f", a.thicknessMM)) mm", category: "stock")
+            autoCount = a
+        }
         let thumb = UIImage(cgImage: photo.image, scale: 1, orientation: .right)
         // Everything needed to replay this shot on a computer from photo.heic (which carries the
         // depth map): the guide box, the camera and depth intrinsics, the image sizes.
@@ -62,7 +79,7 @@ enum StockPhotoAnalysis {
         }
         return StockReviewModel(count: c, face: shot.rect.face, cb: shot.rect.cb, cr: shot.rect.cr, onFace: shot.onFace,
                                 photo: thumb, material: material, knownThickness: knownThickness, method: "photo",
-                                photoData: photo.fileData, geometry: geometry, depth: photo.depth)
+                                photoData: photo.fileData, geometry: geometry, depth: photo.depth, catalog: catalog, autoCount: autoCount)
     }
 }
 
@@ -105,7 +122,8 @@ struct StockCameraPreview: UIViewRepresentable {
 }
 
 /// Photo Count: frame the stack's edges in the box, pick the material (and the thickness if
-/// known), take one photo, check the count.
+/// known), take one photo, check the count. Opened from Test a Stack (`sample` set), the material
+/// and thickness are fixed and the result goes back to the test instead of the review screen.
 struct StockCaptureView: View {
     @EnvironmentObject var store: StockStore
     @StateObject private var camera = StockCamera()
@@ -117,6 +135,8 @@ struct StockCaptureView: View {
     @State private var review: StockReviewModel?
     @State private var failure: String?
     let onClose: () -> Void
+    var sample: StockSampleSetup? = nil
+    var onSample: ((StockReviewModel) -> Void)? = nil
 
     var body: some View {
         GeometryReader { geo in
@@ -145,8 +165,13 @@ struct StockCaptureView: View {
                     let w = geo.size.width * 0.84, h = geo.size.height * 0.5
                     box = CGRect(x: (geo.size.width - w) / 2, y: geo.size.height * 0.2, width: w, height: h)
                 }
-                material = store.settings.lastMaterial
-                thickness = store.settings.lastThickness[material.rawValue] ?? 0
+                if let sample {
+                    material = sample.material
+                    thickness = sample.thicknessMM ?? 0
+                } else {
+                    material = store.settings.lastMaterial
+                    thickness = store.settings.lastThickness[material.rawValue] ?? 0
+                }
                 camera.start()
             }
             .onChange(of: box) { _, newBox in
@@ -176,21 +201,28 @@ struct StockCaptureView: View {
                         .padding(.horizontal, 12).padding(.vertical, 8).background(.ultraThinMaterial, in: Capsule())
                 }
             }
-            Picker(StockCopy.material, selection: $material) {
-                ForEach(StockMaterial.allCases) { Text(StockCopy.materialName($0)).tag($0) }
+            if let sample {
+                Text(StockCopy.sampleSetupLine(sample))
+                    .font(.headline)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+            } else {
+                Picker(StockCopy.material, selection: $material) {
+                    ForEach(StockMaterial.allCases) { Text(StockCopy.materialName($0)).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: material) { _, m in
+                    thickness = store.settings.lastThickness[m.rawValue] ?? 0
+                    store.settings.lastMaterial = m
+                }
+                Picker(StockCopy.thickness, selection: $thickness) {
+                    Text(StockCopy.auto).tag(0.0)
+                    ForEach(store.settings.catalog(material), id: \.self) { Text(StockCopy.mm($0)).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .padding(.horizontal, 10).background(.ultraThinMaterial, in: Capsule())
+                .onChange(of: thickness) { _, t in store.settings.lastThickness[material.rawValue] = t }
             }
-            .pickerStyle(.segmented)
-            .onChange(of: material) { _, m in
-                thickness = store.settings.lastThickness[m.rawValue] ?? 0
-                store.settings.lastMaterial = m
-            }
-            Picker(StockCopy.thickness, selection: $thickness) {
-                Text(StockCopy.auto).tag(0.0)
-                ForEach(store.settings.catalog(material), id: \.self) { Text(StockCopy.mm($0)).tag($0) }
-            }
-            .pickerStyle(.menu)
-            .padding(.horizontal, 10).background(.ultraThinMaterial, in: Capsule())
-            .onChange(of: thickness) { _, t in store.settings.lastThickness[material.rawValue] = t }
         }
         .foregroundStyle(.white)
     }
@@ -239,6 +271,7 @@ struct StockCaptureView: View {
         failure = nil
         Haptics.tap()
         let m = material, t = thickness > 0 ? thickness : nil, catalog = store.settings.catalog(material)
+        let testing = sample != nil
         camera.capture { result in
             switch result {
             case .failure(let error):
@@ -247,12 +280,17 @@ struct StockCaptureView: View {
                 Haptics.error()
             case .success(let photo):
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let model = StockPhotoAnalysis.run(photo: photo, roi: roi, material: m, knownThickness: t, catalog: catalog)
+                    let model = StockPhotoAnalysis.run(photo: photo, roi: roi, material: m, knownThickness: t, catalog: catalog,
+                                                       alsoAuto: testing)
                     DispatchQueue.main.async {
                         busy = false
                         if let model {
                             Haptics.success()
-                            review = model
+                            if let onSample {
+                                onSample(model)
+                            } else {
+                                review = model
+                            }
                         } else {
                             failure = StockCopy.photoFailed
                             Haptics.error()

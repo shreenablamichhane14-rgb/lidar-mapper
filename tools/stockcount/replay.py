@@ -63,14 +63,19 @@ def item_info(item_dir: Path) -> dict:
     return {}
 
 
-def replay(item_dir: Path, known: float | None = None, show: bool = False) -> dict | None:
+def replay(item_dir: Path, known: float | None = None, show: bool = False, material: str | None = None,
+           final: int | None = None) -> dict | None:
+    """Counts one photo item again. `material` and `final` come from stocktake.json beside the
+    item unless given (test stacks keep them in sample.json)."""
     rj = item_dir / "result.json"
     if not rj.exists():
         return None
     result = json.loads(rj.read_text(encoding="utf-8"))
-    geo = result.get("geometry", {})
+    geo = {k: (float("nan") if isinstance(v, str) else v) for k, v in result.get("geometry", {}).items()}
     info = item_info(item_dir)
-    row = dict(item=item_dir.name, material=info.get("material", "?"), final=info.get("count"),
+    if material is None:
+        material = info.get("material", result.get("material", "?"))
+    row = dict(item=item_dir.name, material=material, final=final if final is not None else info.get("count"),
                phone=result.get("count", {}).get("count"), method=result.get("method"),
                known=known if known is not None else result.get("knownThickness"))
     if result.get("method") != "photo" or "image_w" not in geo or not (item_dir / "photo.heic").exists():
@@ -90,7 +95,8 @@ def replay(item_dir: Path, known: float | None = None, show: bool = False) -> di
         depth, conf = load_depth(item_dir / "depth.bin")
         Kd = np.array([[geo["depth_fx"], 0, geo["depth_cx"]], [0, geo["depth_fy"], geo["depth_cy"]], [0, 0, 1.0]])
     material = row["material"] if row["material"] in sc.MATERIALS else "other"
-    res = sc.analyze_shot(g, K, depth, Kd, local, material, known_t=row["known"], conf=conf, chroma=(b_, r_))
+    res = sc.analyze_shot(g, K, depth, Kd, local, material, known_t=row["known"], conf=conf, chroma=(b_, r_),
+                          catalog=result.get("catalog"))
     f = res.face
     row.update(replay=f.count, conf=f.confidence, pitch_mm=round(f.thickness_mm, 2),
                dist=round(res.rect.distance_m, 3), rows=res.rect.face.shape[0], plane=res.plane.from_depth,

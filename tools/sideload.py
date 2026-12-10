@@ -1,8 +1,9 @@
 """Install an IPA on the USB-connected iPhone with Sideloadly, driven from the PC.
 
-Sideloadly has no command line, so this script drives its window with pyautogui
-up to the one step a human has to do: typing the Apple ID password and the 2FA
-code. The script never sees, stores or types the password.
+Sideloadly has no command line, so this script drives its window with pyautogui.
+When SIDELOAD_APPLE_PASSWORD is set (environment or ~/.env, never the repo), the
+script types it into Sideloadly's password dialog, and only when that dialog is
+the focused window. The 2FA code, when Apple asks for one, is typed by a human.
 
 Steps:
   1. iPhone over USB?  (python -m pymobiledevice3 usbmux list)      else exit 2
@@ -10,7 +11,8 @@ Steps:
   3. Sideloadly window (launched with cwd = project folder if needed)
   4. IPA icon -> Windows "Open" dialog -> type the path -> Enter
   5. Apple ID field -> select all -> type the email
-  6. Start -> Sideloadly asks for the password + 2FA: YOU TYPE THEM
+  6. Start -> the password dialog: typed from SIDELOAD_APPLE_PASSWORD if set,
+     else YOU TYPE IT; a 2FA code is always typed by a human
   7. Poll sideloadlydaemon.log and the phone's app list every 10 s (6 min max)
 
   python tools/sideload.py                      # Desktop/Mapper.ipa, Apple ID from SIDELOAD_APPLE_ID
@@ -68,6 +70,21 @@ def _apple_id_from_env() -> str:
     return ""
 
 
+def _password_from_env() -> str:
+    """SIDELOAD_APPLE_PASSWORD from the environment, else from ~/.env. Never printed or logged."""
+    value = os.environ.get("SIDELOAD_APPLE_PASSWORD", "")
+    if value:
+        return value.strip()
+    try:
+        for line in (Path.home() / ".env").read_text(encoding="utf-8").splitlines():
+            key, sep, val = line.partition("=")
+            if sep and key.strip() == "SIDELOAD_APPLE_PASSWORD":
+                return val.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+
+
 DEFAULT_APPLE_ID = _apple_id_from_env()
 BUNDLE_PREFIX = "com.shreehub.mapper"  # Sideloadly appends the free team id
 
@@ -82,6 +99,7 @@ CLICKS: dict[str, tuple[int, int]] = {
 }
 FILE_DIALOG_TITLES = ("open", "öffnen", "choose ipa file")  # Sideloadly 0.60 titles its picker "Choose IPA File"
 AUTH_TITLES = ("apple id", "authentication", "password", "2fa", "two-factor")
+CODE_TITLES = ("2fa", "two-factor", "code", "verification")   # a code dialog never gets the password
 
 LOG_NAME = "sideloadlydaemon.log"
 # The daemon writes its log into the cwd it was started from. The GUI is launched from the
@@ -491,18 +509,26 @@ def install(win: Any, ipa: Path, apple_id: str) -> tuple[bool, str]:
     finally:
         if terminal is not None:
             restore_quietly(terminal)
+    typed = False
     if auth is not None:
         try:
             focus(auth, "password dialog")
+            typed = type_password(auth)
         except SideloadError as exc:
             say(str(exc))
 
-    banner([
-        "ACTION NEEDED: type the Apple ID password in the Sideloadly window,",
-        f"then the 2FA code from the phone.   Apple ID: {apple_id}",
-        "This script never sees the password. It now watches the phone and",
-        f"the daemon log every {POLL_EVERY} s for up to {POLL_MAX // 60} min.",
-    ])
+    if typed:
+        banner([
+            "Password typed from SIDELOAD_APPLE_PASSWORD.",
+            "If Apple asks for a 2FA code, type it in the Sideloadly window.",
+            f"Watching the phone and the daemon log every {POLL_EVERY} s for up to {POLL_MAX // 60} min.",
+        ])
+    else:
+        banner([
+            "ACTION NEEDED: type the Apple ID password in the Sideloadly window,",
+            f"then the 2FA code from the phone.   Apple ID: {apple_id}",
+            f"Watching the phone and the daemon log every {POLL_EVERY} s for up to {POLL_MAX // 60} min.",
+        ])
     try:
         import winsound
         winsound.MessageBeep(winsound.MB_ICONASTERISK)
@@ -511,6 +537,29 @@ def install(win: Any, ipa: Path, apple_id: str) -> tuple[bool, str]:
     ok, detail = wait_for_install(tails, before)
     shot("06-result")
     return ok, detail
+
+
+def type_password(auth: Any) -> bool:
+    """Types SIDELOAD_APPLE_PASSWORD into the password dialog and presses Enter. Only when the
+    dialog is a password prompt (not a code prompt) and is the focused window at that moment,
+    so the password can never land in another program. Returns whether it was typed."""
+    password = _password_from_env()
+    if not password:
+        return False
+    title = (auth.title or "").lower()
+    if any(t in title for t in CODE_TITLES):
+        say(f"'{auth.title}' looks like a code prompt: not typing the password there")
+        return False
+    time.sleep(0.6)
+    active = gw.getActiveWindow()
+    if active is None or hwnd(active) != hwnd(auth):
+        say("the password dialog is not the focused window: not typing (type it by hand)")
+        return False
+    shot("05b-password-dialog")
+    pyautogui.write(password, interval=0.03)
+    pyautogui.press("enter")
+    say("password typed into the dialog")
+    return True
 
 
 # --- entry -------------------------------------------------------------------
@@ -558,7 +607,8 @@ def dry_run_report(win: Any, ipa: Path, apple_id: str) -> None:
     say(f"3. screenshot, ctrl+a, type '{ipa}', enter, wait for the dialog to close")
     say(f"4. screenshot, click Apple ID field at {points['apple_id']}, ctrl+a, type '{apple_id}'")
     say(f"5. screenshot, click Start at {points['start']}, wait up to {AUTH_WAIT}s for the password dialog")
-    say("6. restore the terminal (no focus), beep, print the ACTION NEEDED banner")
+    say("6. restore the terminal (no focus); if SIDELOAD_APPLE_PASSWORD is set and the password dialog "
+        f"has focus, type it and press Enter ({'set' if _password_from_env() else 'not set'}); beep, banner")
     say(f"7. poll every {POLL_EVERY}s for {POLL_MAX // 60} min: daemon log lines + 'apps list' for a new {BUNDLE_PREFIX}*")
     say("\n--- dry run: daemon log candidates ---")
     for p in LOG_CANDIDATES:

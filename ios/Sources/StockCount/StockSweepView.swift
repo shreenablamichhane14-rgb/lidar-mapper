@@ -24,13 +24,16 @@ struct SweepARView: UIViewRepresentable {
 
 /// Close-up sweep: hold the phone 25 to 40 cm from the sheet edges, press Start and move slowly
 /// along the stack. The count builds up as you go and the sweep ends by itself once both ends
-/// of the stack (air or the floor) have been seen.
+/// of the stack (air or the floor) have been seen. Opened from Test a Stack (`sample` set), the
+/// material and thickness are fixed, raw frames are kept, and the result goes back to the test.
 struct StockSweepView: View {
     @EnvironmentObject var store: StockStore
     @StateObject private var engine = StockSweepEngine()
     @State private var material: StockMaterial = .plywood
     @State private var thickness: Double = 0
     let onClose: () -> Void
+    var sample: StockSampleSetup? = nil
+    var onSample: ((StockReviewModel) -> Void)? = nil
 
     var body: some View {
         ZStack {
@@ -82,17 +85,28 @@ struct StockSweepView: View {
         }
         .statusBarHidden()
         .onAppear {
-            material = store.settings.lastMaterial
-            thickness = store.settings.lastThickness[material.rawValue] ?? 0
+            if let sample {
+                material = sample.material
+                thickness = sample.thicknessMM ?? 0
+                engine.setRecording(true)
+            } else {
+                material = store.settings.lastMaterial
+                thickness = store.settings.lastThickness[material.rawValue] ?? 0
+            }
             configure()
         }
         .onDisappear { engine.setTorch(false) }
-        .fullScreenCover(item: $engine.result) { model in
+        .fullScreenCover(item: Binding(get: { sample == nil ? engine.result : nil }, set: { engine.result = $0 })) { model in
             StockReviewView(model: model, onDone: { saved in
                 engine.result = nil
                 if saved { onClose() } else { engine.restart() }
             })
             .environmentObject(store)
+        }
+        .onChange(of: engine.result?.id) { _, _ in
+            guard sample != nil, let model = engine.result else { return }
+            engine.result = nil
+            onSample?(model)
         }
     }
 
@@ -112,7 +126,12 @@ struct StockSweepView: View {
                         .padding(.horizontal, 12).padding(.vertical, 8).background(.ultraThinMaterial, in: Capsule())
                 }
             }
-            if engine.phase == .aiming {
+            if let sample {
+                Text(StockCopy.sampleSetupLine(sample))
+                    .font(.headline)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+            } else if engine.phase == .aiming {
                 Picker(StockCopy.material, selection: $material) {
                     ForEach(StockMaterial.allCases) { Text(StockCopy.materialName($0)).tag($0) }
                 }

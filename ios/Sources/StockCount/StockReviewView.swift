@@ -1,15 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// What is saved next to an item as result.json: the counter's full output and the geometry.
-struct StockResultFile: Codable {
-    var count: StackCount
-    var geometry: [String: Double]
-    var manualOffset: Int
-    var knownThickness: Double?
-    var method: String
-}
-
 /// Check the count: the straightened stack edges with every counted sheet marked. Tap a slot to
 /// add or remove a sheet, recount with a chosen thickness, pick the size, save.
 struct StockReviewView: View {
@@ -28,6 +19,10 @@ struct StockReviewView: View {
     @State private var note = ""
     @State private var busy = false
     @State private var showPhoto = false
+    @State private var checking = false
+    @State private var checkDone = false
+    /// The counter's own sheet flags after the last (re)count, before any change by hand.
+    @State private var countedSheets: [Bool]
 
     enum ZoomLevel: String, CaseIterable, Identifiable {
         case fit, medium, close
@@ -38,6 +33,7 @@ struct StockReviewView: View {
         self.model = model
         self.onDone = onDone
         _count = State(initialValue: model.count)
+        _countedSheets = State(initialValue: model.count.slots.map(\.sheet))
         _thickness = State(initialValue: model.knownThickness ?? model.count.snappedMM ?? 0)
         _usedThickness = State(initialValue: model.knownThickness)
     }
@@ -50,7 +46,7 @@ struct StockReviewView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     header
-                    if !count.reasons.isEmpty { reasons }
+                    if !count.reasons.isEmpty || !endWarnings.isEmpty { reasons }
                     viewer
                     thicknessControls
                     details
@@ -77,6 +73,20 @@ struct StockReviewView: View {
             .sheet(isPresented: $showPhoto) {
                 if let photo = model.photo {
                     ZoomableImage(image: photo).ignoresSafeArea()
+                }
+            }
+            .fullScreenCover(isPresented: $checking) {
+                StockCheckView(face: model.face, cb: model.cb, cr: model.cr, onFace: model.onFace, slots: count.slots,
+                               pitchPx: count.pitchPx, reading: model.method, variant: usedThickness == nil ? "auto" : "chosen") { session in
+                    if let session {
+                        for i in count.slots.indices where i < session.slots.count { count.slots[i].sheet = session.slots[i].sheet }
+                        count.recount()
+                        offset = session.record.extraAbove + session.record.extraBelow + session.record.groupOffset
+                        toggled = true
+                        checkDone = true
+                        LogStore.shared.write("review check: \(session.record.appCount) -> \(session.record.checkedCount), complete \(session.record.complete), \(session.record.answers.count) answers in \(Int(session.record.seconds)) s", category: "stock")
+                    }
+                    checking = false
                 }
             }
         }
@@ -143,9 +153,19 @@ struct StockReviewView: View {
             .foregroundStyle(color)
     }
 
+    /// LiDAR sees stack face beyond the counted sheets (hidden once the check was done).
+    private var endWarnings: [String] {
+        guard !checkDone, let u = StockConsensus.uncountedFace(onFace: model.onFace, slots: count.slots, sY: count.sY,
+                                                                blurMM: model.method == "sweep" ? 5 : 12) else { return [] }
+        var out: [String] = []
+        if u.above >= 0.75 { out.append(StockCopy.moreAbove(u.above)) }
+        if u.below >= 0.75 { out.append(StockCopy.moreBelow(u.below)) }
+        return out
+    }
+
     private var reasons: some View {
         VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(count.reasons.enumerated()), id: \.offset) { _, r in
+            ForEach(Array((endWarnings + count.reasons).enumerated()), id: \.offset) { _, r in
                 Label(r, systemImage: "exclamationmark.triangle").font(.footnote)
             }
         }
@@ -172,6 +192,11 @@ struct StockReviewView: View {
             }
             .pickerStyle(.segmented)
             Text(StockCopy.tapHint).font(.caption).foregroundStyle(.secondary)
+            Button { checking = true } label: {
+                Label(StockCopy.checkSheetBySheet, systemImage: "checklist").frame(maxWidth: .infinity, minHeight: 40)
+            }
+            .buttonStyle(.bordered)
+            .disabled(count.count == 0 || busy)
             FaceSlotsView(image: faceImage, rows: model.face.height, slots: count.slots, onFace: model.onFace,
                           scale: rowScale, onTap: toggleSlot(atRow:))
                 .frame(height: 440)
@@ -249,8 +274,10 @@ struct StockReviewView: View {
             DispatchQueue.main.async {
                 LogStore.shared.write("recount at \(t.map { String($0) } ?? "auto"): \(c.count) \(c.confidence.rawValue)", category: "stock")
                 count = c
+                countedSheets = c.slots.map(\.sheet)
                 offset = 0
                 toggled = false
+                checkDone = false
                 usedThickness = t
                 busy = false
                 Haptics.success()
@@ -287,10 +314,10 @@ struct StockReviewView: View {
         let t: Double? = usedThickness ?? count.snappedMM ?? (count.thicknessMM > 0 ? (count.thicknessMM * 2).rounded() / 2 : nil)
         let item = StockItem(material: model.material, thicknessMM: t, size: size, count: total, method: model.method,
                              confidence: count.confidence, adjusted: adjusted, note: note.trimmingCharacters(in: .whitespacesAndNewlines))
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let encoder = StockSampleFile.encoder()
         let result = StockResultFile(count: count, geometry: model.geometry, manualOffset: offset,
-                                     knownThickness: usedThickness, method: model.method)
+                                     knownThickness: usedThickness, method: model.method, material: model.material.rawValue,
+                                     catalog: store.settings.catalog(model.material), algorithmSheets: toggled ? countedSheets : nil)
         let face = StockImageIO.uiImage(luma: model.face, cb: model.cb, cr: model.cr, maxSide: 3000)?.pngData()
         store.add(item, evidence: StockEvidence(photoHEIC: model.photoData, facePNG: face, resultJSON: try? encoder.encode(result),
                                                 depthBin: model.depth.map(StockEvidence.depthFile)))

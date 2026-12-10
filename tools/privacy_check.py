@@ -55,7 +55,27 @@ def load_patterns() -> tuple[list[re.Pattern[str]], list[re.Pattern[str]]]:
             print(f"privacy check: bad pattern on a line of {PATTERN_FILE.name}: {exc}", file=sys.stderr)
             sys.exit(2)
         (allow if is_allow else deny).append(compiled)
+    deny.extend(re.compile(re.escape(v)) for v in env_secrets())
     return deny, allow
+
+
+SECRET_KEY_RE = re.compile(r"PASSWORD|PASSPHRASE|SECRET|TOKEN|API_KEY|PRIVATE_KEY", re.IGNORECASE)
+
+
+def env_secrets() -> list[str]:
+    """Values of secret-looking keys in ~/.env on this PC (passwords, tokens, API keys), read at
+    run time so no copy of them is kept anywhere else. A push that contains one is refused."""
+    path = Path.home() / ".env"
+    out: list[str] = []
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            key, sep, val = line.partition("=")
+            val = val.strip().strip('"').strip("'")
+            if sep and SECRET_KEY_RE.search(key) and len(val) >= 8:
+                out.append(val)
+    except OSError:
+        pass
+    return out
 
 
 def scan_text(name: str, text: str, deny: list[re.Pattern[str]]) -> list[str]:

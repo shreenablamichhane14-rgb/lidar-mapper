@@ -36,7 +36,10 @@ jobs:
         run: swiftc -O -swift-version 5 ios/Sources/StockCount/Core/*.swift tools/stockcount/swift/main.swift -o /tmp/stocktest
 
       - name: Parity and self-test
-        run: /tmp/stocktest /tmp/fixtures
+        run: STOCK_SAMPLE_OUT=/tmp/samplefiles /tmp/stocktest /tmp/fixtures
+
+      - name: Test stack files read back in Python
+        run: python tools/stockcount/samplefiles.py --check /tmp/samplefiles
 
   build:
     runs-on: macos-latest

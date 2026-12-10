@@ -1040,7 +1040,7 @@ def analyze_shot(gray: np.ndarray, K: np.ndarray, depth: np.ndarray | None, Kd: 
                  roi: tuple[float, float, float, float], material: str = "plywood",
                  known_t: float | None = None, conf: np.ndarray | None = None,
                  chroma: tuple[np.ndarray, np.ndarray] | None = None,
-                 edge_dir: np.ndarray | None = None) -> ShotResult:
+                 edge_dir: np.ndarray | None = None, catalog: list[float] | None = None) -> ShotResult:
     if depth is not None and Kd is not None:
         plane = plane_from_depth(depth, Kd, map_rect(roi, K, Kd), conf)
     else:
@@ -1056,7 +1056,7 @@ def analyze_shot(gray: np.ndarray, K: np.ndarray, depth: np.ndarray | None, Kd: 
         coherence = 0.0
     rect = rectify(gray, K, plane, roi, edge_dir, chroma=chroma)
     valid = on_face_rows(rect, depth, Kd, plane) if depth is not None and Kd is not None else None
-    res = analyze_face(rect.face, rect.s_y, rect.s_x, material, known_t, valid=valid,
+    res = analyze_face(rect.face, rect.s_y, rect.s_x, material, known_t, catalog, valid=valid,
                        chroma=(rect.cb, rect.cr) if rect.cb is not None else None)
     if not plane.from_depth:
         res.reasons.append("No usable LiDAR depth here, so the thickness is a guess. The count does not need it.")

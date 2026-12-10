@@ -122,6 +122,143 @@ enum StockSelfTest {
                 failures.append("totals wrong: \(t.map { "\($0.material.rawValue) \($0.pieces) \($0.squareFeet)" })")
             }
         }
+        failures += sampleChecks()
+        return failures
+    }
+
+    /// Test stacks: the on-screen check, the final count, the LiDAR height checks and the files.
+    static func sampleChecks() -> [String] {
+        var failures: [String] = []
+        func slot(_ i: Int, sheet: Bool, onFace: Bool) -> StackSlot {
+            StackSlot(start: Double(10 * i), end: Double(10 * i + 10), similarity: 0, score: 0, onFace: onFace, sheet: sheet)
+        }
+        // 30 slots of 10 rows: 0 off the face, 1 an uncounted sheet, 2...26 counted, 27 uncounted, 28-29 off the face.
+        let slots = (0..<30).map { slot($0, sheet: (2...26).contains($0), onFace: (1...27).contains($0)) }
+
+        var s = StockCheckSession(slots: slots, reading: "photo", variant: "chosen", now: 0)
+        if s.step != .top || s.checkedCount != 25 { failures.append("check start: \(s.step) \(s.checkedCount)") }
+        let w = s.window(rows: 300, pitch: 10)
+        if w.rows != 0.0...70.0 || w.focus != 2...2 { failures.append("check top window \(w.rows) \(String(describing: w.focus))") }
+        s.answer(.addAbove, now: 1)         // slot 1 is stack face: it becomes a sheet
+        s.answer(.addAbove, now: 2)         // slot 0 is off the face: a sheet outside the picture
+        s.answer(.removeTop, now: 3)        // undoes the outside sheet first
+        if s.checkedCount != 26 || s.record.extraAbove != 0 || !s.slots[1].sheet {
+            failures.append("check top: \(s.checkedCount), extra \(s.record.extraAbove)")
+        }
+        s.answer(.addBelow, now: 3.5)       // not allowed at the top: ignored
+        s.answer(.correct, now: 4)
+        s.answer(.addBelow, now: 5)         // slot 27 becomes a sheet
+        s.answer(.addBelow, now: 6)         // slot 28 is off the face: outside
+        if s.checkedCount != 28 || s.record.extraBelow != 1 { failures.append("check bottom: \(s.checkedCount), extra \(s.record.extraBelow)") }
+        s.answer(.correct, now: 7)
+        if s.step != .group(1, 10) || s.stepLabel != "group 1-10" || s.groupProgress?.current != 1 || s.groupProgress?.total != 3 {
+            failures.append("check first group: \(s.step) \(s.stepLabel)")
+        }
+        s.answer(.correct, now: 8)
+        s.answer(.toggle(15), now: 9)
+        if s.checkedCount != 27 { failures.append("check toggle: \(s.checkedCount)") }
+        s.back(now: 10)
+        if s.checkedCount != 28 || !s.slots[15].sheet || s.step != .group(11, 20) { failures.append("check back: \(s.checkedCount) \(s.step)") }
+        s.answer(.toggle(15), now: 11)
+        s.answer(.correct, now: 12)
+        if s.step != .group(21, 27) { failures.append("check last group: \(s.step)") }
+        s.answer(.plus, now: 13)
+        s.answer(.correct, now: 14)
+        let r = s.record
+        if s.step != .done || !r.complete || r.checkedCount != 28 || r.groupOffset != 1 || r.appCount != 25 {
+            failures.append("check end: \(s.step) complete \(r.complete) count \(r.checkedCount)")
+        }
+        if r.answers.count != 14 || r.answers[9].answer != "back" || r.answers.last?.answer != "correct" || abs(r.seconds - 14) > 1e-9 {
+            failures.append("check log: \(r.answers.map(\.answer))")
+        }
+        if r.slotSheets.filter({ $0 }).count != 26 || r.slotSheets[15] || !r.slotSheets[1] || !r.slotSheets[27] {
+            failures.append("check slot labels wrong")
+        }
+        var stopped = StockCheckSession(slots: slots, reading: "sweep", variant: "auto", now: 0)
+        stopped.answer(.correct, now: 1)
+        stopped.stop(now: 2)
+        if stopped.step != .done || stopped.record.complete || stopped.record.answers.last?.answer != "stop" {
+            failures.append("check stop: \(stopped.step) \(stopped.record.complete)")
+        }
+
+        // The final count from the person's counts and the check.
+        let decisions: [((Int?, Int?, Int?), StockConsensus.Outcome)] = [
+            ((48, nil, 48), .init(count: 48, status: .confirmed, askRecount: false)),
+            ((46, nil, 48), .init(count: nil, status: .disputed, askRecount: true)),
+            ((46, 48, 48), .init(count: 48, status: .confirmed, askRecount: false)),
+            ((46, 46, 48), .init(count: nil, status: .handTwice, askRecount: false)),
+            ((46, 47, 48), .init(count: nil, status: .disputed, askRecount: false)),
+            ((nil, nil, 48), .init(count: 48, status: .checked, askRecount: false)),
+            ((50, nil, nil), .init(count: 50, status: .unchecked, askRecount: false)),
+        ]
+        for ((h, h2, c), want) in decisions where StockConsensus.decide(hand: h, hand2: h2, checked: c) != want {
+            failures.append("consensus \(String(describing: h)) \(String(describing: h2)) \(String(describing: c))")
+        }
+
+        // LiDAR height: 250 face rows with a short gap, 10 rows per sheet.
+        var onFace = [Bool](repeating: false, count: 300)
+        for r in 20..<270 where !(100..<112).contains(r) { onFace[r] = true }
+        if let h = StockConsensus.heightSheets(onFace: onFace, slots: slots), abs(h - 25) < 1e-9 {
+        } else {
+            failures.append("height sheets \(String(describing: StockConsensus.heightSheets(onFace: onFace, slots: slots)))")
+        }
+        if !StockConsensus.heightDisagrees(count: 20, heightSheets: 25, thicknessMM: 10) ||
+            StockConsensus.heightDisagrees(count: 24, heightSheets: 25, thicknessMM: 10) {
+            failures.append("height disagreement rule")
+        }
+        let all = [Bool](repeating: true, count: 300)
+        if let u = StockConsensus.uncountedFace(onFace: all, slots: slots, sY: 1, blurMM: 0), abs(u.above - 2) < 1e-9, abs(u.below - 3) < 1e-9 {
+        } else {
+            failures.append("uncounted face \(String(describing: StockConsensus.uncountedFace(onFace: all, slots: slots, sY: 1, blurMM: 0)))")
+        }
+        if let u = StockConsensus.uncountedFace(onFace: all, slots: slots, sY: 1, blurMM: 25), u.above != 0 || abs(u.below - 0.5) > 1e-9 {
+            failures.append("uncounted face blur \(u)")
+        }
+
+        // face.bin round trip, with colour, a hole and the LiDAR flags; then grey without flags.
+        var px = (0..<35).map { Float($0) / 40 }
+        px[8] = .nan
+        let luma = FloatImage(width: 7, height: 5, pixels: px)
+        let cb = FloatImage(width: 7, height: 5, pixels: (0..<35).map { Float($0) / 100 - 0.2 })
+        let cr = FloatImage(width: 7, height: 5, pixels: (0..<35).map { 0.15 - Float($0) / 120 })
+        let flags = [true, false, true, true, false]
+        let bin = StockFaceFile.encode(luma: luma, cb: cb, cr: cr, onFace: flags, sY: 0.21, sX: 0.5)
+        if bin.count != 24 + 3 * 35 * 2 + 5 { failures.append("face.bin size \(bin.count)") }
+        if let f = StockFaceFile.decode(bin), let fcb = f.cb, let fcr = f.cr {
+            let tol: Float = 0.6 / 65534
+            let lumaOK = zip(f.luma.pixels, px).allSatisfy { $0.isNaN ? $1.isNaN : abs($0 - $1) <= tol }
+            let cbOK = zip(fcb.pixels, cb.pixels).allSatisfy { abs($0 - $1) <= tol }
+            let crOK = zip(fcr.pixels, cr.pixels).allSatisfy { abs($0 - $1) <= tol }
+            if !lumaOK || !cbOK || !crOK || f.onFace != flags || abs(f.sY - 0.21) > 1e-6 || abs(f.sX - 0.5) > 1e-6 {
+                failures.append("face.bin round trip")
+            }
+        } else {
+            failures.append("face.bin did not decode")
+        }
+        if let g = StockFaceFile.decode(StockFaceFile.encode(luma: luma, cb: nil, cr: nil, onFace: nil, sY: 1, sX: 1)) {
+            if g.cb != nil || g.onFace != nil || g.luma.width != 7 { failures.append("face.bin grey round trip") }
+        } else {
+            failures.append("grey face.bin did not decode")
+        }
+
+        // sample.json round trip.
+        var sample = StockSample(material: .glass, thicknessMM: 5, size: SheetSize(widthFt: 8, lengthFt: 4))
+        sample.handCount = 46
+        sample.handCount2 = 48
+        sample.readings = [StockSampleReading(kind: "sweep", count: 47, confidence: .medium, thicknessMM: 5.1, knownThickness: 5,
+                                              autoCount: 47, autoThicknessMM: 5.08, autoConfidence: .medium, seconds: 1.2)]
+        sample.check = r
+        sample.finalCount = 48
+        sample.status = .confirmed
+        do {
+            let back = try StockSampleFile.decode(StockSampleFile.encode(sample))
+            if back.id != sample.id || back.finalCount != 48 || back.check?.answers != r.answers || back.readings.first?.autoCount != 47 ||
+                abs(back.created.timeIntervalSince(sample.created)) > 1 || back.status != .confirmed {
+                failures.append("sample.json round trip")
+            }
+        } catch {
+            failures.append("sample.json: \(error)")
+        }
         return failures
     }
 }

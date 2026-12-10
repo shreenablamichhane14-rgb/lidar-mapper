@@ -5,6 +5,8 @@ import SwiftUI
 /// totals, export, earlier stocktakes and the shop's settings.
 struct StockHomeView: View {
     @StateObject private var store = StockStore()
+    @StateObject private var samples = StockSampleStore()
+    @State private var testing = false
     @State private var photoCounting = false
     @State private var sweeping = false
     @State private var manual = false
@@ -32,6 +34,28 @@ struct StockHomeView: View {
                 Button { manual = true } label: {
                     Label(StockCopy.manualMode, systemImage: "keyboard")
                 }
+            }
+
+            Section {
+                Button { testing = true } label: {
+                    modeLabel(StockCopy.testStack, StockCopy.testStackDetail, "checklist")
+                }
+                if !samples.entries.isEmpty {
+                    NavigationLink {
+                        StockSamplesView(samples: samples)
+                    } label: {
+                        HStack {
+                            Text(StockCopy.savedTests)
+                            Spacer()
+                            Text(StockCopy.testsCount(samples.entries.count, megabytes: Double(samples.totalBytes) / 1_048_576))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } header: {
+                Text(StockCopy.testsSection)
+            } footer: {
+                Text(StockCopy.testsFooter)
             }
 
             if let current = store.stocktakes.first {
@@ -68,6 +92,14 @@ struct StockHomeView: View {
         .fullScreenCover(isPresented: $sweeping) {
             StockSweepView(onClose: { sweeping = false }).environmentObject(store)
         }
+        .fullScreenCover(isPresented: $testing) {
+            StockSampleView(samples: samples, onClose: {
+                testing = false
+                samples.reload()
+                store.reload()
+            })
+            .environmentObject(store)
+        }
         .sheet(isPresented: $manual) {
             ManualCountView(onDone: { manual = false }).environmentObject(store)
         }
@@ -80,7 +112,10 @@ struct StockHomeView: View {
             }
             Button(StockCopy.cancel, role: .cancel) {}
         }
-        .onAppear { store.reload() }
+        .onAppear {
+            store.reload()
+            samples.reload()
+        }
     }
 
     private func modeLabel(_ title: String, _ detail: String, _ icon: String) -> some View {

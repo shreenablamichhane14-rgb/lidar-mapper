@@ -129,3 +129,18 @@ struct StockEvidence {
         return out
     }
 }
+
+/// What is saved next to an item as result.json: the counter's full output and the geometry.
+struct StockResultFile: Codable {
+    var count: StackCount
+    var geometry: [String: Double]
+    var manualOffset: Int
+    var knownThickness: Double?
+    var method: String
+    var material: String? = nil
+    /// The thickness list the counter snapped to.
+    var catalog: [Double]? = nil
+    /// The counter's own sheet flags for `count.slots`, when slots were then changed by hand
+    /// (`count.slots` holds the flags as saved).
+    var algorithmSheets: [Bool]? = nil
+}

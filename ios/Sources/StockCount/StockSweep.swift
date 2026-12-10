@@ -54,6 +54,9 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
     private var snapshot: CGImage?
     private var finishing = false
     private var endSeenAt: TimeInterval?
+    // Test stacks: raw frames kept while sweeping.
+    private var recording = false
+    private var recorder: StockSweepRecorder?
 
     struct Lock {
         var n: SIMD3<Double>          // world plane normal (unit)
@@ -81,6 +84,11 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
+    /// Test stacks: keep raw camera frames while sweeping (StockSweepRecorder).
+    func setRecording(_ on: Bool) {
+        queue.async { self.recording = on }
+    }
+
     func setViewport(_ size: CGSize) {
         guard size.width > 10, size.height > 10 else { return }
         queue.async { self.viewportSize = size }
@@ -102,6 +110,8 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
             self.finishing = false
             self.endSeenAt = nil
             self.snapshot = nil
+            self.recorder?.discard()
+            self.recorder = nil
             DispatchQueue.main.async {
                 self.phase = .aiming
                 self.coveredMM = 0
@@ -267,6 +277,8 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
         lastCamPos = nil
         frames = 0
         snapshot = Self.cgImage(frame.capturedImage)
+        recorder?.discard()
+        recorder = recording ? StockSweepRecorder() : nil
         LogStore.shared.write("sweep lock: plane depth \(good) inliers \(String(format: "%.2f", p.inliers)) rms \(String(format: "%.1f", p.rmsMM)) mm, dist \(String(format: "%.3f", distance)) m, edge score \(String(format: "%.2f", edge.score)), sY \(String(format: "%.3f", sY * 1000)) mm, image \(Int(W))x\(Int(H)), v world y \(String(format: "%.2f", v.y)), material \(material.rawValue), known \(knownThickness ?? 0)", category: "stock")
         DispatchQueue.main.async {
             self.phase = .sweeping
@@ -449,6 +461,11 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
             LogStore.shared.write("sweep frame \(frames): rows \(r0)...\(r1), corr \(String(format: "%.1f", rowCorrection)) (+\(String(format: "%.1f", e))), sharp \(String(format: "%.4f", sharp)) rel \(String(format: "%.2f", rel)), speed \(String(format: "%.3f", speed)) m/s, dist \(String(format: "%.3f", dist)), face/off rows \(faceRows)/\(offRows), floor \(floorY.map { String(format: "%.3f", $0) } ?? "none"), ends closed \(ends.closed)", category: "stock")
         }
 
+        recorder?.offer(frame, depth: depth, K: K, axis: L.v,
+                        info: ["row_correction": rowCorrection, "row_step": e, "r0": Double(r0), "r1": Double(r1),
+                               "weight": Double(w), "sharpness": sharp, "speed": speed, "distance": dist,
+                               "face_rows": Double(faceRows), "off_rows": Double(offRows)])
+
         let covered = Double(mosaic.rowMax - mosaic.rowMin + 1) * L.sY * 1000
         let rib = ribbon(mosaic: mosaic, sY: L.sY)
         DispatchQueue.main.async {
@@ -619,6 +636,19 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
         DispatchQueue.main.async { self.phase = .finishing; Haptics.success() }
         let material = self.material, known = self.knownThickness, catalog = self.catalog
         let snapshot = self.snapshot
+        let recorder = self.recorder
+        self.recorder = nil
+        let sweepDir: URL? = recorder.map { rec in
+            let meta = StockSweepMeta(normal: [L.n.x, L.n.y, L.n.z], d: L.d, origin: [L.origin.x, L.origin.y, L.origin.z],
+                                      u: [L.u.x, L.u.y, L.u.z], v: [L.v.x, L.v.y, L.v.z], sY: L.sY, sX: L.sX, cols: L.cols,
+                                      firstRow: face.firstRow, fromDepth: L.fromDepth, planeInliers: L.planeInliers,
+                                      planeRmsMM: L.planeRmsMM, edgeScore: L.edgeScore, lockDistance: L.lockDistance,
+                                      floorY: floorY,
+                                      guide: [Double(guideRect.minX), Double(guideRect.minY), Double(guideRect.width), Double(guideRect.height)],
+                                      viewport: [Double(viewportSize.width), Double(viewportSize.height)],
+                                      material: material.rawValue, knownThickness: known, catalog: catalog, framesProcessed: frames)
+            return rec.finish(meta: meta)
+        }
         analysisQueue.async {
             let t0 = CACurrentMediaTime()
             let input = StackAnalyzer.Input(face: face.luma, cb: face.cb, cr: face.cr, sY: L.sY * 1000, sX: L.sX * 1000,
@@ -626,6 +656,15 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
             var c = StackAnalyzer.analyze(input)
             if !L.fromDepth { c.reasons.append(StockCopy.noDepth) }
             let ms = (CACurrentMediaTime() - t0) * 1000
+            // Test stacks: the same face with Auto thickness as well.
+            var auto: StackCount?
+            if sweepDir != nil, known != nil {
+                var autoInput = input
+                autoInput.knownThickness = nil
+                let a = StackAnalyzer.analyze(autoInput)
+                LogStore.shared.write("sweep count auto: \(a.count) \(a.confidence.rawValue), pitch \(String(format: "%.2f", a.thicknessMM)) mm", category: "stock")
+                auto = a
+            }
             LogStore.shared.write("sweep count: \(c.count) \(c.bundleCounts) \(c.confidence.rawValue), pitch \(String(format: "%.2f", c.thicknessMM)) mm, snapped \(c.snappedMM ?? -1), face \(face.luma.width)x\(face.luma.height), on-face \(face.onFace.map { "\($0.filter { $0 }.count)/\($0.count)" } ?? "none"), \(Int(ms)) ms", category: "stock")
             var photo: UIImage?
             var data: Data?
@@ -638,7 +677,9 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
                                          material: material, knownThickness: known, method: "sweep", photoData: data,
                                          geometry: ["lock_distance_m": L.lockDistance, "plane_inliers": L.planeInliers,
                                                     "plane_rms_mm": L.planeRmsMM, "edge_score": L.edgeScore,
-                                                    "s_y_mm": L.sY * 1000, "s_x_mm": L.sX * 1000, "analysis_ms": ms])
+                                                    "s_y_mm": L.sY * 1000, "s_x_mm": L.sX * 1000, "analysis_ms": ms,
+                                                    "first_row": Double(face.firstRow)],
+                                         catalog: catalog, autoCount: auto, sweepDir: sweepDir)
             DispatchQueue.main.async { self.result = model }
         }
     }

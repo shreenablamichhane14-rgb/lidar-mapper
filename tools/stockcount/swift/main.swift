@@ -58,6 +58,67 @@ if selfTestFailures.isEmpty {
     for f in selfTestFailures { print("  " + f) }
 }
 
+// The files a test stack saves, written for the Python readers to check against
+// (python tools/stockcount/samplefiles.py --check DIR).
+if let out = ProcessInfo.processInfo.environment["STOCK_SAMPLE_OUT"] {
+    let dir = URL(fileURLWithPath: out, isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let base = StockSelfTest.face(.glass, sheets: 12, pitch: 9, width: 40, top: 20, bottom: 20, seed: 3)
+    var px = base.pixels
+    px[5] = .nan
+    let face = FloatImage(width: base.width, height: base.height, pixels: px)
+    let cb = FloatImage(width: face.width, height: face.height, pixels: (0..<px.count).map { Float($0 % 97) / 400 - 0.1 })
+    let cr = FloatImage(width: face.width, height: face.height, pixels: (0..<px.count).map { 0.12 - Float($0 % 89) / 500 })
+    let onFace = (0..<face.height).map { $0 >= 18 && $0 < face.height - 18 }
+    let sY = 0.55, sX = 0.5
+    let c = StackAnalyzer.analyze(StackAnalyzer.Input(face: face, cb: cb, cr: cr, sY: sY, sX: sX, material: .glass,
+                                                      knownThickness: nil, catalog: nil, onFace: onFace))
+    var session = StockCheckSession(slots: c.slots, reading: "photo", variant: "auto", now: 0)
+    session.answer(.correct, now: 1)
+    session.answer(.addBelow, now: 2)
+    var guardSteps = 0
+    while session.step != .done && guardSteps < 100 {
+        session.answer(.correct, now: 3 + Double(guardSteps))
+        guardSteps += 1
+    }
+    var sample = StockSample(material: .glass, thicknessMM: 5, size: SheetSize(widthFt: 8, lengthFt: 4))
+    sample.handCount = session.checkedCount
+    sample.readings = [StockSampleReading(kind: "photo", count: c.count, confidence: c.confidence, thicknessMM: c.thicknessMM,
+                                          knownThickness: nil, autoCount: nil, autoThicknessMM: nil, autoConfidence: nil)]
+    sample.check = session.record
+    let o = StockConsensus.decide(hand: sample.handCount, hand2: nil, checked: session.checkedCount)
+    sample.finalCount = o.count
+    sample.status = o.status
+    let result = StockResultFile(count: c, geometry: ["s_y_mm": sY, "s_x_mm": sX, "tilt_deg": .nan], manualOffset: 0,
+                                 knownThickness: nil, method: "photo", material: "glass", catalog: StockMaterial.glass.defaultCatalog)
+    let photoDir = dir.appendingPathComponent("photo", isDirectory: true)
+    try? FileManager.default.createDirectory(at: photoDir, withIntermediateDirectories: true)
+    do {
+        try StockFaceFile.encode(luma: face, cb: cb, cr: cr, onFace: onFace, sY: sY, sX: sX).write(to: photoDir.appendingPathComponent("face.bin"))
+        try StockSampleFile.encoder().encode(result).write(to: photoDir.appendingPathComponent("result.json"))
+        try StockSampleFile.encode(sample).write(to: dir.appendingPathComponent("sample.json"))
+        var probes: [[String: Any]] = []
+        for (x, y) in [(0, 0), (5, 0), (17, 33), (face.width - 1, face.height - 1)] {
+            let v = face[x, y]
+            var probe: [String: Any] = ["x": x, "y": y, "cb": Double(cb[x, y]), "cr": Double(cr[x, y])]
+            if v.isNaN {
+                probe["luma"] = "nan"
+            } else {
+                probe["luma"] = Double(v)
+            }
+            probes.append(probe)
+        }
+        let expect: [String: Any] = ["width": face.width, "height": face.height, "s_y": sY, "s_x": sX, "count": c.count,
+                                     "slots": c.slots.count, "on_face_rows": onFace.filter { $0 }.count,
+                                     "checked": session.checkedCount, "probes": probes]
+        try JSONSerialization.data(withJSONObject: expect, options: [.sortedKeys]).write(to: dir.appendingPathComponent("expect.json"))
+        print("sample files: \(dir.path) (count \(c.count), checked \(session.checkedCount))")
+    } catch {
+        print("sample files FAILED: \(error)")
+        exit(1)
+    }
+}
+
 let args = CommandLine.arguments
 guard args.count >= 2 else {
     print("usage: stocktest FIXTURE_DIR")
