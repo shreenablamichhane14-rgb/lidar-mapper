@@ -62,7 +62,7 @@ final class PreviewBridge {
     }
 }
 
-struct CameraPreview: UIViewRepresentable {
+struct StockCameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
     let bridge: PreviewBridge
 
@@ -106,7 +106,7 @@ struct StockCaptureView: View {
         GeometryReader { geo in
             ZStack {
                 Color.black.ignoresSafeArea()
-                CameraPreview(session: camera.session, bridge: bridge)
+                StockCameraPreview(session: camera.session, bridge: bridge)
                     .ignoresSafeArea()
                 GuideBox(box: $box, bounds: geo.frame(in: .local))
                 VStack(spacing: 10) {

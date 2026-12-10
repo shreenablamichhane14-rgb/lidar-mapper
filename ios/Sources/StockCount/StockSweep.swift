@@ -86,7 +86,7 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
         queue.async { self.viewportSize = size }
     }
 
-    func start() {
+    @MainActor func start() {
         queue.async { self.wantLock = true }
         Haptics.firm()
     }
@@ -119,12 +119,12 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
         guard let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera, device.hasTorch else { return }
         do {
             try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
             if on, device.isTorchModeSupported(.on) {
                 try device.setTorchModeOn(level: min(0.7, AVCaptureDevice.maxAvailableTorchLevel))
             } else {
                 device.torchMode = .off
             }
-            device.unlockForConfiguration()
             torchOn = on && device.torchMode == .on
         } catch {
             LogStore.shared.write("sweep torch failed: \(error.localizedDescription)", category: "stock")
@@ -539,6 +539,17 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
     /// The stack's run of on-face rows and whether air or floor was seen beyond both ends.
     private func stackEnds(mosaic: SweepMosaic, sY: Double) -> (closed: Bool, bottomFloor: Bool) {
         guard !mosaic.isEmpty else { return (false, false) }
+        // Glass and mirror can leave the LiDAR blind on the face: then there is no telling where
+        // the stack ends, and the sweep is finished by hand.
+        var voted = 0, face = 0
+        for r in mosaic.rowMin...mosaic.rowMax {
+            switch mosaic.state(r) {
+            case .face: voted += 1; face += 1
+            case .off, .floor: voted += 1
+            case .none: break
+            }
+        }
+        guard voted > 0, face * 4 >= voted else { return (false, false) }
         let need = Int(0.03 / sY), gap = Int(0.004 / sY)
         var bestStart = 0, bestLen = -1
         var runStart = 0, lastFace = Int.min
@@ -548,7 +559,7 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
             if r - runStart > bestLen { bestLen = r - runStart; bestStart = runStart }
         }
         let bestEnd = bestStart + bestLen
-        guard bestLen >= Int(0.01 / sY) else { return (false, false) }
+        guard bestLen >= Int(0.02 / sY) else { return (false, false) }
         func outside(_ range: ClosedRange<Int>) -> (Int, Bool) {
             var n = 0, floor = false
             for r in range {
