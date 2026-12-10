@@ -172,6 +172,9 @@ enum StockSelfTest {
         if !limited.fromDepth || abs(limited.normal.z) <= 0.99 || abs(limited.d - 1.0) >= 0.01 {
             failures.append("plane with the tilt limit: normal \(limited.normal), d \(limited.d), expected the pile's face 1 m away")
         }
+        // Thin sheets need the phone closer: 3 mm sheets at six photo pixels each give 1.4 m.
+        let reach = StackGeometry.maxPhotoDistance(thicknessMM: 3)
+        if abs(reach - 1.4) > 1e-6 { failures.append("photo distance for 3 mm sheets: \(reach) m, expected 1.4") }
         return failures
     }
 

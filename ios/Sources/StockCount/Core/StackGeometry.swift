@@ -155,6 +155,8 @@ enum StackGeometry {
         static let stackInside = 0.5       // the stack found is taken whole when at least this share of it lies in the box
         static let planeMaxTiltDeg = 60.0  // a face seen flatter than this cannot be counted: a floor, a shelf or the top of the pile is not taken for it
         static let tiltWarnDeg = 40.0      // beyond this the sheet edges are seen from the side: say so, and never high
+        static let photoFocalPx = 2800.0   // focal length of the 12 MP wide camera in photo pixels (2810 and 2813 on two phones)
+        static let goodSheetPx = 6.0       // a sheet should cover this many photo pixels: under four the count falls apart
         static let stackRaggedMM = 60.0    // a ragged end reaches at most this far past the rows that are surely stack
         static let endSeenMM = 10.0        // this much past an end must be in the picture, and off the plane, for the end to be seen
         static let airMax = 0.07           // sheets lying on each other leave up to this much air (share of the height)
@@ -165,6 +167,12 @@ enum StackGeometry {
 
     /// The guide box in whole depth pixels, kept inside the depth map: columns x0 up to x1 and
     /// rows y0 up to y1, the upper ends not included.
+    /// The farthest a photo should be taken from for sheets of this thickness, in metres: each
+    /// sheet should cover `goodSheetPx` photo pixels. 3 mm sheets: 1.4 m; 4 mm: 1.9 m.
+    static func maxPhotoDistance(thicknessMM: Double) -> Double {
+        thicknessMM / 1000 * Tuning.photoFocalPx / Tuning.goodSheetPx
+    }
+
     static func depthBox(_ depth: DepthImage, roi: StackRect) -> (x0: Int, y0: Int, x1: Int, y1: Int) {
         let x0 = max(0, StackMath.pyRound(roi.x0)), y0 = max(0, StackMath.pyRound(roi.y0))
         let x1 = min(depth.width, StackMath.pyRound(roi.x1)), y1 = min(depth.height, StackMath.pyRound(roi.y1))

@@ -154,7 +154,9 @@ jobs:
           path: ios/test.log
 
   build:
-    runs-on: macos-latest
+    # An Intel runner, as core-test: Xcode builds the same arm64 app there, and the arm64 macOS
+    # queue cancelled this job three times in a row on 2026-12-10.
+    runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -180,10 +182,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios/build
-          key: deriveddata-${{ runner.os }}-${{ hashFiles('ios/project.yml') }}-${{ github.sha }}
+          key: deriveddata-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/project.yml') }}-${{ github.sha }}
           restore-keys: |
-            deriveddata-${{ runner.os }}-${{ hashFiles('ios/project.yml') }}-
-            deriveddata-${{ runner.os }}-
+            deriveddata-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ios/project.yml') }}-
+            deriveddata-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build (unsigned)
         working-directory: ios

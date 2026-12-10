@@ -87,6 +87,9 @@ enum StockCopy {
     static let tooClose = "Too close for a photo count. Step back, or use the close-up sweep."
     static let tooFar = "Too far. Move closer so the stack fills the box."
     static let goodDistance = "Good distance"
+    static func closerForThin(thicknessMM: Double, limit: Double) -> String {
+        "Move closer: \(mm(thicknessMM)) sheets need \(String(format: "%.1f", limit)) m or less."
+    }
 
     /// What the next count will use, shown above the shutter and above the sweep's Start button:
     /// "Plywood, 8 mm", or "Plywood, Auto" when no thickness is chosen.

@@ -143,7 +143,10 @@ final class StockCamera: NSObject, ObservableObject, AVCapturePhotoCaptureDelega
             let p = (base + j * row).assumingMemoryBound(to: Float32.self)
             for i in stride(from: x0, to: x1, by: 2) where p[i].isFinite && p[i] > 0.05 { values.append(Double(p[i])) }
         }
-        let d = values.count >= 10 ? StackMath.median(values) : nil
+        // The box is placed loosely, so much of it can be the wall behind the stack: on both
+        // first real photos the middle depth of the box was the wall (4.2 m) with the stack at
+        // 1.7 and 1.9 m. The nearest quarter of the box is the stack.
+        let d = values.count >= 10 ? StackMath.percentile(values, 25) : nil
         DispatchQueue.main.async { self.distance = d }
     }
 

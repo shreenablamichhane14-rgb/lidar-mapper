@@ -299,7 +299,9 @@ struct StockCaptureView: View {
                 Text(StockCopy.noLiDAR).font(.footnote).foregroundStyle(.yellow)
             }
             if let d = camera.distance {
-                Text("\(StockCopy.distance(d))  \(distanceHint(d))").font(.headline.monospacedDigit())
+                let hint = distanceHint(d)
+                Text("\(StockCopy.distance(d))  \(hint)").font(.headline.monospacedDigit())
+                    .foregroundStyle(hint == StockCopy.goodDistance ? Color.white : Color.yellow)
             }
             Text(StockCopy.guideHint).font(.footnote)
         }
@@ -312,6 +314,11 @@ struct StockCaptureView: View {
     private func distanceHint(_ d: Double) -> String {
         if d < 0.35 { return StockCopy.tooClose }
         if d > 2.2 { return StockCopy.tooFar }
+        // Thin sheets need the phone closer: each sheet should cover about six photo pixels.
+        if thickness > 0 {
+            let limit = StackGeometry.maxPhotoDistance(thicknessMM: thickness)
+            if d > limit { return StockCopy.closerForThin(thicknessMM: thickness, limit: limit) }
+        }
         return StockCopy.goodDistance
     }
 
@@ -336,6 +343,9 @@ struct StockCaptureView: View {
         Haptics.tap()
         let m = material, t = thickness > 0 ? thickness : nil, catalog = store.settings.catalog(material)
         let testing = sample != nil
+        // What the screen showed when the shutter was pressed.
+        let shown = camera.distance.map { "\(StockCopy.distance($0)) (\(distanceHint($0)))" } ?? "no reading"
+        LogStore.shared.write("photo shot: live distance \(shown)", category: "stock")
         camera.capture { result in
             switch result {
             case .failure(let error):
