@@ -9,8 +9,10 @@ import UIKit
 /// Start, then move slowly along the stack (top to bottom or the other way). Every processed
 /// frame is resampled onto the stack's plane, aligned with what was already seen (the sheet
 /// edges themselves correct the tracking), and averaged into one long straightened face.
-/// LiDAR tells, row by row, whether the face is the stack (on the plane), air behind it, or
-/// something in front; ARKit's floor plane marks rows at floor level.
+/// LiDAR tells, row by row, what is there: the stack face, a sheet that sits back or stands
+/// proud of it, air behind it, or something in front (the rules are in Core/SweepRows.swift);
+/// ARKit's floor plane marks rows at floor level. The sweep ends by itself when both ends of
+/// the stack were seen and the phone rests.
 final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
     enum Phase: Equatable { case aiming, sweeping, finishing, failed(String) }
 
@@ -58,6 +60,12 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
     private var snapshot: CGImage?
     private var finishing = false
     private var endSeenAt: TimeInterval?
+    private var lastEndHaptic: TimeInterval = 0
+    // Where the middle of the view met the stack plane in the last seconds (mm along the stack).
+    private var restTimes: [TimeInterval] = []
+    private var restViews: [Double] = []
+    private var viewLo = Double.infinity
+    private var viewHi = -Double.infinity
     // Test stacks: raw frames kept while sweeping.
     private var recording = false
     private var recorder: StockSweepRecorder?
@@ -113,6 +121,10 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
             self.lastCamPos = nil
             self.finishing = false
             self.endSeenAt = nil
+            self.restTimes = []
+            self.restViews = []
+            self.viewLo = Double.infinity
+            self.viewHi = -Double.infinity
             self.snapshot = nil
             self.recorder?.discard()
             self.recorder = nil
@@ -294,6 +306,11 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
         maxSharpness = 0
         lastCamPos = nil
         frames = 0
+        endSeenAt = nil
+        restTimes = []
+        restViews = []
+        viewLo = Double.infinity
+        viewHi = -Double.infinity
         snapshot = Self.cgImage(frame.capturedImage)
         recorder?.discard()
         recorder = recording ? StockSweepRecorder() : nil
@@ -421,13 +438,14 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
             }
         }
 
-        // 3. LiDAR: is each row the stack face (on the plane), air behind it, or something in
-        // front? ARKit's floor plane marks rows at floor level.
-        var faceRows = 0, offRows = 0
+        // 3. LiDAR: what each row shows of the stack plane (SweepRows): the face, a sheet out
+        // of line, air behind it, or something in front. ARKit's floor plane marks rows at
+        // floor level.
+        var sureRows = 0, outRows = 0, offRows = 0
         let probeCols = [c0 - 0.03 / L.sX, c0, c0 + 0.03 / L.sX]
         for row in stride(from: r0, through: r1, by: 2) {
             let r = Double(row) - rowCorrection
-            var f: Float = 0, o: Float = 0, fl: Float = 0
+            var votes = SweepRows.Votes()
             for c in probeCols {
                 let p = A + r * Br + (c - c0) * Bc
                 guard p.z > 0.05 else { continue }
@@ -438,17 +456,20 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
                 if let conf = depth.confidence, conf[i] < 1 { continue }
                 let z = Double(depth.depth[i])
                 guard z.isFinite, z > 0 else { continue }
-                let tol = max(0.008, 0.015 * p.z)
-                if abs(z - p.z) <= tol { f += 1 } else { o += 1 }
+                votes.add(SweepRows.probeKind(delta: z - p.z, planeDepth: p.z))
                 if let floorY, abs(L.v.y) > 0.6 {
                     let P = L.origin + r * L.sY * L.v + (c - c0) * L.sX * L.u
-                    if P.y < floorY + 0.004 { fl += 1 }
+                    if P.y < floorY + 0.004 { votes.floor += 1 }
                 }
             }
-            if f + o + fl > 0 {
-                mosaic.vote(row, face: f, off: o, floor: fl)
-                if row + 1 <= r1 { mosaic.vote(row + 1, face: f, off: o, floor: fl) }
-                if f >= o { faceRows += 1 } else { offRows += 1 }
+            if votes.seen > 0 {
+                mosaic.vote(row, votes)
+                if row + 1 <= r1 { mosaic.vote(row + 1, votes) }
+                switch SweepRows.rowKind(votes) {
+                case .sure: sureRows += 1
+                case .proud, .deep: outRows += 1
+                default: offRows += 1
+                }
             }
         }
 
@@ -461,31 +482,58 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
         } else if dist < 0.15 {
             h = StockCopy.sweepTooClose
         }
-        if faceRows == 0 && offRows > 0 {
+        if sureRows + outRows == 0 && offRows > 0 {
             if lostSince == nil { lostSince = now }
             if let since = lostSince, now - since > 0.8 { h = StockCopy.sweepLost }
         } else {
             lostSince = nil
         }
-        let ends = stackEnds(mosaic: mosaic, sY: L.sY)
-        if ends.bottomFloor && ends.closed { h = StockCopy.sweepFloor } else if ends.closed { h = StockCopy.sweepEnd }
-        if ends.closed {
-            if endSeenAt == nil { endSeenAt = now }
+        // A person moves along the stack and stops at its end: the middle of the view must have
+        // travelled, and then rest, before the sweep ends by itself. A phone held still after
+        // Start, or still moving where a gap splits a pile, does not end it.
+        let viewMM = simd_dot(cam.toWorld(centre) - L.origin, L.v) * 1000
+        if viewMM.isFinite {
+            restTimes.append(now)
+            restViews.append(viewMM)
+            viewLo = min(viewLo, viewMM)
+            viewHi = max(viewHi, viewMM)
+        }
+        while let t = restTimes.first, now - t > 2.5 {
+            restTimes.removeFirst()
+            restViews.removeFirst()
+        }
+        let rested = SweepRows.rested(times: restTimes, positionsMM: restViews, now: now)
+        let travelled = viewHi - viewLo >= SweepRows.Tuning.minTravelMM
+        let seen = mosaic.rowKinds()
+        let states = SweepRows.resolve(kinds: seen.kinds, floor: seen.floor)
+        let ends = SweepRows.stackEnds(states: states, sYmm: L.sY * 1000)
+        let bothEnds = ends.top && ends.bottom
+        if bothEnds && travelled {
+            h = ends.floor ? StockCopy.sweepFloor : StockCopy.sweepEnd
+            if endSeenAt == nil {
+                endSeenAt = now
+                if now - lastEndHaptic > 3 {
+                    lastEndHaptic = now
+                    DispatchQueue.main.async { Haptics.tap() }
+                }
+            }
         } else {
             endSeenAt = nil
         }
 
         if frames % 15 == 0 {
-            LogStore.shared.write("sweep frame \(frames): rows \(r0)...\(r1), corr \(String(format: "%.1f", rowCorrection)) (+\(String(format: "%.1f", e))), sharp \(String(format: "%.4f", sharp)) rel \(String(format: "%.2f", rel)), speed \(String(format: "%.3f", speed)) m/s, dist \(String(format: "%.3f", dist)), face/off rows \(faceRows)/\(offRows), floor \(floorY.map { String(format: "%.3f", $0) } ?? "none"), ends closed \(ends.closed)", category: "stock")
+            let run = ends.found ? "\(Int(Double(ends.first) * L.sY * 1000))..\(Int(Double(ends.last) * L.sY * 1000)) mm" : "none"
+            let floorText = floorY.map { String(format: "%.3f", $0) } ?? "none"
+            LogStore.shared.write("sweep frame \(frames): rows \(r0)...\(r1), corr \(String(format: "%.1f", rowCorrection)) (+\(String(format: "%.1f", e))), sharp \(String(format: "%.4f", sharp)) rel \(String(format: "%.2f", rel)), speed \(String(format: "%.3f", speed)) m/s, dist \(String(format: "%.3f", dist)), rows sure/out/off \(sureRows)/\(outRows)/\(offRows), floor \(floorText), stack \(run), ends \(ends.top)/\(ends.bottom) floor \(ends.floor), travelled \(travelled), rested \(rested)", category: "stock")
         }
 
         recorder?.offer(frame, depth: depth, K: K, axis: L.v,
                         info: ["row_correction": rowCorrection, "row_step": e, "r0": Double(r0), "r1": Double(r1),
                                "weight": Double(w), "sharpness": sharp, "speed": speed, "distance": dist,
-                               "face_rows": Double(faceRows), "off_rows": Double(offRows)])
+                               "face_rows": Double(sureRows), "out_rows": Double(outRows), "off_rows": Double(offRows)])
 
-        let covered = Double(mosaic.rowMax - mosaic.rowMin + 1) * L.sY * 1000
-        let rib = ribbon(mosaic: mosaic, sY: L.sY)
+        let covered = mosaic.isEmpty ? 0 : Double(mosaic.rowMax - mosaic.rowMin + 1) * L.sY * 1000
+        let rib = ribbon(states: states, sY: L.sY)
         DispatchQueue.main.async {
             if self.hint != h { self.hint = h }
             self.distance = dist
@@ -493,8 +541,10 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
             self.ribbon = rib
         }
 
-        // 5. Live count every 1.5 s; finish by itself two seconds after both ends were seen.
-        if now - lastLive > 1.5, !liveBusy, let face = mosaic.build() {
+        // 5. Live count every 1.5 s. The sweep ends by itself when both ends of the stack were
+        // seen and the view has rested since.
+        let soft = SweepRows.softRows(distance: L.lockDistance, sYmm: L.sY * 1000)
+        if now - lastLive > 1.5, !liveBusy, let face = mosaic.build(softRows: soft) {
             lastLive = now
             liveBusy = true
             let input = StackAnalyzer.Input(face: face.luma, cb: face.cb, cr: face.cr, sY: L.sY * 1000, sX: L.sX * 1000,
@@ -506,7 +556,8 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
                 DispatchQueue.main.async { self.liveCount = c.count }
             }
         }
-        if let seen = endSeenAt, now - seen > 2.0, covered > 40 {
+        if let since = endSeenAt, now - since > SweepRows.Tuning.restSeconds, rested, covered > 40 {
+            LogStore.shared.write("sweep ends by itself: both ends seen for \(String(format: "%.1f", now - since)) s, view at rest", category: "stock")
             finishNow()
         }
     }
@@ -572,57 +623,18 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
         return shift
     }
 
-    /// The stack's run of on-face rows and whether air or floor was seen beyond both ends.
-    private func stackEnds(mosaic: SweepMosaic, sY: Double) -> (closed: Bool, bottomFloor: Bool) {
-        guard !mosaic.isEmpty else { return (false, false) }
-        // Glass and mirror can leave the LiDAR blind on the face: then there is no telling where
-        // the stack ends, and the sweep is finished by hand.
-        var voted = 0, face = 0
-        for r in mosaic.rowMin...mosaic.rowMax {
-            switch mosaic.state(r) {
-            case .face: voted += 1; face += 1
-            case .off, .floor: voted += 1
-            case .none: break
-            }
-        }
-        guard voted > 0, face * 4 >= voted else { return (false, false) }
-        let need = Int(0.03 / sY), gap = Int(0.004 / sY)
-        var bestStart = 0, bestLen = -1
-        var runStart = 0, lastFace = Int.min
-        for r in mosaic.rowMin...mosaic.rowMax where mosaic.state(r) == .face {
-            if lastFace == Int.min || r - lastFace > gap { runStart = r }
-            lastFace = r
-            if r - runStart > bestLen { bestLen = r - runStart; bestStart = runStart }
-        }
-        let bestEnd = bestStart + bestLen
-        guard bestLen >= Int(0.02 / sY) else { return (false, false) }
-        func outside(_ range: ClosedRange<Int>) -> (Int, Bool) {
-            var n = 0, floor = false
-            for r in range {
-                switch mosaic.state(r) {
-                case .off: n += 1
-                case .floor: n += 1; floor = true
-                default: break
-                }
-            }
-            return (n, floor)
-        }
-        let before = bestStart - 1 >= mosaic.rowMin ? outside(mosaic.rowMin...(bestStart - 1)) : (0, false)
-        let after = bestEnd + 1 <= mosaic.rowMax ? outside((bestEnd + 1)...mosaic.rowMax) : (0, false)
-        let closedBefore = before.0 >= need / 2 || before.1
-        let closedAfter = after.0 >= need / 2 || after.1
-        return (closedBefore && closedAfter, after.1 || before.1)
-    }
-
-    /// One state per 5 mm of the sweep for the coverage bar.
-    private func ribbon(mosaic: SweepMosaic, sY: Double) -> [UInt8] {
-        guard !mosaic.isEmpty else { return [] }
+    /// One state per 5 mm of the sweep for the coverage bar (rows that wait are drawn as off).
+    private func ribbon(states: [SweepRows.State], sY: Double) -> [UInt8] {
+        guard !states.isEmpty else { return [] }
         let bin = max(1, Int(0.005 / sY))
         var out: [UInt8] = []
-        var r = mosaic.rowMin
-        while r <= mosaic.rowMax {
+        var r = 0
+        while r < states.count {
             var counts = [0, 0, 0, 0]
-            for k in r..<min(mosaic.rowMax + 1, r + bin) { counts[Int(mosaic.state(k).rawValue)] += 1 }
+            for k in r..<min(states.count, r + bin) {
+                let st = states[k] == .pending ? SweepRows.State.off : states[k]
+                counts[Int(st.rawValue)] += 1
+            }
             let best = counts.indices.max(by: { counts[$0] < counts[$1] }) ?? 0
             out.append(UInt8(best))
             r += bin
@@ -647,12 +659,29 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
     private func finishNow() {
         guard !finishing else { return }
         finishing = true
-        guard let L = lock, let mosaic, let face = mosaic.build() else {
+        guard let L = lock, let mosaic,
+              let face = mosaic.build(softRows: SweepRows.softRows(distance: L.lockDistance, sYmm: L.sY * 1000)) else {
             finishing = false
             DispatchQueue.main.async { self.phase = .aiming }
             return
         }
         DispatchQueue.main.async { self.phase = .finishing; Haptics.success() }
+        // What the LiDAR made of the rows, for the log and the saved result: the next rule
+        // change can be tried on it.
+        let sYmm = L.sY * 1000
+        let ends = SweepRows.stackEnds(states: face.states, sYmm: sYmm)
+        let softMM = Double(SweepRows.softRows(distance: L.lockDistance, sYmm: sYmm)) * sYmm
+        var stateMM = [Double](repeating: 0, count: 5)
+        for st in face.states { stateMM[Int(st.rawValue)] += sYmm }
+        let runText = ends.found ? "rows \(ends.first)..\(ends.last)" : "none"
+        LogStore.shared.write("sweep rows: \(face.states.count) of \(String(format: "%.3f", sYmm)) mm, stack \(Int(stateMM[1])) mm, off \(Int(stateMM[2])), floor \(Int(stateMM[3])), waiting \(Int(stateMM[4])), unseen \(Int(stateMM[0])), run \(runText), ends \(ends.top)/\(ends.bottom) floor \(ends.floor), soft end \(String(format: "%.1f", softMM)) mm, LiDAR trusted \(face.onFace != nil)", category: "stock")
+        LogStore.shared.write("sweep row kinds: \(SweepRows.runLengths(kinds: face.kinds, floor: face.floor))", category: "stock")
+        let rowInfo: [String: Double] = [
+            "soft_end_mm": softMM, "stack_first_row": Double(ends.first), "stack_last_row": Double(ends.last),
+            "stack_top_seen": ends.top ? 1.0 : 0.0, "stack_bottom_seen": ends.bottom ? 1.0 : 0.0,
+            "stack_floor": ends.floor ? 1.0 : 0.0, "rows_stack_mm": stateMM[1], "rows_off_mm": stateMM[2],
+            "rows_floor_mm": stateMM[3], "rows_waiting_mm": stateMM[4], "rows_unseen_mm": stateMM[0],
+        ]
         let material = self.material, known = self.knownThickness, catalog = self.catalog
         let snapshot = self.snapshot
         let recorder = self.recorder
@@ -693,12 +722,14 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
                 let ci = CIImage(cgImage: snapshot)
                 data = CIContext().heifRepresentation(of: ci, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB(), options: [:])
             }
+            var geometry: [String: Double] = ["lock_distance_m": L.lockDistance, "plane_inliers": L.planeInliers,
+                                              "plane_rms_mm": L.planeRmsMM, "edge_score": L.edgeScore,
+                                              "s_y_mm": L.sY * 1000, "s_x_mm": L.sX * 1000, "analysis_ms": ms,
+                                              "first_row": Double(face.firstRow)]
+            for (key, value) in rowInfo { geometry[key] = value }
             let model = StockReviewModel(count: c, face: face.luma, cb: face.cb, cr: face.cr, onFace: face.onFace, photo: photo,
                                          material: material, knownThickness: known, method: "sweep", photoData: data,
-                                         geometry: ["lock_distance_m": L.lockDistance, "plane_inliers": L.planeInliers,
-                                                    "plane_rms_mm": L.planeRmsMM, "edge_score": L.edgeScore,
-                                                    "s_y_mm": L.sY * 1000, "s_x_mm": L.sX * 1000, "analysis_ms": ms,
-                                                    "first_row": Double(face.firstRow)],
+                                         geometry: geometry,
                                          catalog: catalog, autoCount: auto, sweepDir: sweepDir, pitchRows: face.onFace,
                                          stackRows: face.onFace)
             DispatchQueue.main.async { self.result = model }

@@ -144,3 +144,7 @@ if __name__ == "__main__":
         print(f"{m['name']} {m['material']:8s} truth {m['truth']:3d} python {m['py_count']:3d} {m['py_confidence']:6s} rows {m['py_rows']}"
               f" {m['ground']}{' slant' if m['slant'] else ''} ends seen {m['py_closed']}"
               f"{' filled ' + str(m['py_filled']) if m['py_filled'] else ''}{' by lines' if m['py_by_lines'] else ''}")
+    # The close-up sweep's row rules: cases with Python's answers (not a .json file: the Swift
+    # test reads every .json here as a face or camera case).
+    import sweeprows
+    print(f"sweep rows: {sweeprows.write_fixtures(str(out / 'sweeprows.txt'))} cases")

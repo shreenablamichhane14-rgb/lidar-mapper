@@ -139,4 +139,10 @@ if __name__ == "__main__":
     ok &= counter_checks()
     # The plane fit of a photo on a low pile (StockSelfTest 7).
     ok &= plane_checks()
+    # The rows of a close-up sweep (StockSelfTest 8).
+    import sweeprows
+    sweep_failures = sweeprows.checks()
+    for line in sweep_failures:
+        print("sweep rows:", line)
+    ok &= not sweep_failures
     print('ALL OK' if ok else 'FAIL')

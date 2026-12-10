@@ -51,6 +51,49 @@ func pad(_ s: String, _ n: Int) -> String {
     s.count >= n ? s : s + String(repeating: " ", count: n - s.count)
 }
 
+/// The close-up sweep's row rules (SweepRows) against tools/stockcount/sweeprows.py: every line
+/// of sweeprows.txt in the fixture folder is a case with Python's answer. Whole numbers and
+/// flags only, so the two must agree on every line.
+func sweepRowParity(_ url: URL) -> (same: Int, total: Int, differ: [String]) {
+    guard let text = try? String(contentsOf: url, encoding: .utf8) else { return (0, 0, []) }
+    var same = 0, total = 0
+    var differ: [String] = []
+    for line in text.split(separator: "\n") {
+        let f = line.split(separator: " ").map { String($0) }
+        guard let tag = f.first else { continue }
+        var ok = false
+        if tag == "C", f.count == 10 {
+            // a sweep: kinds, floor flags, mm per row, soft rows -> states, ends, run, counter rows
+            let kinds = SweepRows.kinds(f[1])
+            let floor: [Bool] = f[2].map { $0 == "1" }
+            let states = SweepRows.resolve(kinds: kinds, floor: floor)
+            let e = SweepRows.stackEnds(states: states, sYmm: Double(f[3]) ?? 1)
+            let ends = (e.top ? "1" : "0") + (e.bottom ? "1" : "0") + (e.floor ? "1" : "0")
+            let rows = SweepRows.bits(SweepRows.counterRows(states: states, kinds: kinds, soft: Int(f[4]) ?? 0))
+            ok = SweepRows.text(states) == f[5] && ends == f[6] && String(e.first) == f[7] && String(e.last) == f[8] && rows == f[9]
+        } else if tag == "P", f.count == 4 {
+            let kind = SweepRows.probeKind(delta: Double(f[1]) ?? 0, planeDepth: Double(f[2]) ?? 0)
+            ok = SweepRows.text(kind) == f[3]
+        } else if tag == "V", f.count == 7 {
+            let v: [Float] = f[1...5].map { Float($0) ?? 0 }
+            let kind = SweepRows.rowKind(SweepRows.Votes(sure: v[0], proud: v[1], deep: v[2], near: v[3], behind: v[4]))
+            ok = SweepRows.text(kind) == f[6]
+        } else if tag == "T", f.count == 5 {
+            let times: [Double] = f[2] == "-" ? [] : f[2].split(separator: ",").map { Double(String($0)) ?? 0 }
+            let positions: [Double] = f[3] == "-" ? [] : f[3].split(separator: ",").map { Double(String($0)) ?? 0 }
+            let rested = SweepRows.rested(times: times, positionsMM: positions, now: Double(f[1]) ?? 0)
+            ok = (rested ? "1" : "0") == f[4]
+        }
+        total += 1
+        if ok {
+            same += 1
+        } else if differ.count < 5 {
+            differ.append(String(line.prefix(160)))
+        }
+    }
+    return (same, total, differ)
+}
+
 // The app's own self-test (Diagnostics > Stock count) first.
 let selfTestFailures = StockSelfTest.run()
 if selfTestFailures.isEmpty {
@@ -219,6 +262,13 @@ print("faces: Swift equals Python in \(faceAgree)/\(faceTotal)")
 print("cameras: Swift within 1 of Python in \(camNear)/\(camTotal)")
 print("exact vs truth: Swift \(swiftExact)/\(total), Python \(pyExact)/\(total)")
 print(String(format: "time: %.1f s total", seconds))
+let sweepRows = sweepRowParity(dir.appendingPathComponent("sweeprows.txt"))
+print("sweep rows: Swift equals Python in \(sweepRows.same)/\(sweepRows.total)")
+for line in sweepRows.differ { print("   differs: " + line) }
+if sweepRows.total == 0 || sweepRows.same != sweepRows.total {
+    print("SWEEP ROWS FAILED")
+    exit(1)
+}
 let faceOK = faceTotal == 0 || Double(faceAgree) >= 0.9 * Double(faceTotal)
 let camOK = camTotal == 0 || Double(camNear) >= 0.75 * Double(camTotal)
 if !(faceOK && camOK) {

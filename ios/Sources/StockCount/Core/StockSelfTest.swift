@@ -2,8 +2,8 @@ import Foundation
 
 /// Checks of the stock counter that run on the phone (Diagnostics) and in CI: synthetic stacks
 /// with known counts (the same stacks as tools/stockcount/selftest_proto.py), the sheet
-/// direction search on a tilted pattern, the sweep mosaic and the stocktake totals. Returns
-/// the failures; empty means everything passed.
+/// direction search on a tilted pattern, the sweep mosaic and its row rules, and the stocktake
+/// totals. Returns the failures; empty means everything passed.
 enum StockSelfTest {
     /// A straightened stack face: background above, `sheets` sheets of `pitch` rows with dark
     /// seams (plywood also shows its plies), a darker floor below, light noise.
@@ -112,7 +112,7 @@ enum StockSelfTest {
             mo.addRow(-3, y: [0.2, 0.2, .nan, 0.2], cb: [0, 0, 0, 0], cr: [0, 0, 0, 0], weight: 1)
             mo.addRow(-3, y: [0.4, 0.4, 0.4, 0.4], cb: [0, 0, 0, 0], cr: [0, 0, 0, 0], weight: 1)
             mo.addRow(300, y: [0.5, 0.5, 0.5, 0.5], cb: [0, 0, 0, 0], cr: [0, 0, 0, 0], weight: 2)
-            for r in -3...300 { mo.vote(r, face: r < 200 ? 2 : 0, off: r < 200 ? 0 : 2) }
+            for r in -3...300 { mo.vote(r, SweepRows.Votes(sure: r < 200 ? 2 : 0, behind: r < 200 ? 0 : 2)) }
             if let f = mo.build() {
                 if f.luma.height != 304 || f.firstRow != -3 { failures.append("mosaic size \(f.luma.height) from \(f.firstRow)") }
                 if abs(f.luma[0, 0] - 0.3) > 1e-5 || abs(f.luma[2, 0] - 0.4) > 1e-5 { failures.append("mosaic averaging wrong") }
@@ -141,6 +141,110 @@ enum StockSelfTest {
         failures += sampleChecks()
         // 7. The plane fit of a photo on a low pile that stands on a floor.
         failures += planeChecks()
+        // 8. The rows of a close-up sweep: sheets out of line, the ends of the stack, the rest test.
+        failures += sweepRowChecks()
+        return failures
+    }
+
+    /// The rows of a close-up sweep (SweepRows): probes, rows, sheets that sit back or stand
+    /// proud, the ends of the stack, the rows handed to the counter and the rest test.
+    /// tools/stockcount/sweeprows.py checks the same cases.
+    static func sweepRowChecks() -> [String] {
+        var failures: [String] = []
+        func expect(_ name: String, _ got: String, _ want: String) {
+            if got != want { failures.append("sweep rows, \(name): got \(got), expected \(want)") }
+        }
+        func res(_ kinds: String, _ floor: String? = nil) -> String {
+            let k = SweepRows.kinds(kinds)
+            var f = [Bool](repeating: false, count: k.count)
+            if let floor { f = floor.map { $0 == "1" } }
+            return SweepRows.text(SweepRows.resolve(kinds: k, floor: f))
+        }
+        func rows(_ kinds: String, _ soft: Int) -> String {
+            let k = SweepRows.kinds(kinds)
+            let st = SweepRows.resolve(kinds: k, floor: [Bool](repeating: false, count: k.count))
+            return SweepRows.bits(SweepRows.counterRows(states: st, kinds: k, soft: soft))
+        }
+        func ends(_ parts: [(SweepRows.State, Int)], take: Int? = nil) -> String {
+            var st: [SweepRows.State] = []
+            for (s, n) in parts { st += [SweepRows.State](repeating: s, count: n) }
+            if let take { st = Array(st.prefix(take)) }
+            let e = SweepRows.stackEnds(states: st, sYmm: 1.0)
+            return "\(e.top) \(e.bottom) \(e.floor) \(e.first) \(e.last)"
+        }
+
+        // Probes: 0.3 m away the tolerance is 8 mm.
+        let probes: [(String, Double, Double, SweepRows.Kind)] = [
+            ("flush", 0.005, 0.3, .sure), ("a little back", 0.02, 0.3, .sure), ("proud", -0.03, 0.3, .proud),
+            ("deep", 0.04, 0.3, .deep), ("near", -0.2, 0.3, .near), ("behind", 0.2, 0.3, .behind),
+            ("tolerance grows with distance", -0.012, 1.0, .sure),
+        ]
+        for (name, delta, depth, want) in probes {
+            let got = SweepRows.probeKind(delta: delta, planeDepth: depth)
+            if got != want { failures.append("sweep rows, probe \(name): got \(got), expected \(want)") }
+        }
+        // Rows from their votes: sure, proud, deep, near, behind.
+        let votes: [(String, [Float], SweepRows.Kind)] = [
+            ("sure", [2, 1, 0, 0, 1], .sure), ("proud", [1, 2, 0, 0, 1], .proud), ("deep", [0, 1, 2, 0, 1], .deep),
+            ("near", [0, 1, 0, 2, 1], .near), ("behind", [0, 0, 1, 0, 3], .behind), ("unseen", [0, 0, 0, 0, 0], .unseen),
+        ]
+        for (name, v, want) in votes {
+            let got = SweepRows.rowKind(SweepRows.Votes(sure: v[0], proud: v[1], deep: v[2], near: v[3], behind: v[4]))
+            if got != want { failures.append("sweep rows, row \(name): got \(got), expected \(want)") }
+        }
+
+        // A pile with sheets that sit back and sheets that stand proud, the wall above, air below.
+        expect("sheets out of line inside the pile", res("xxxssddssppssxxx"), "oooFFFFFFFFFFooo")
+        // The top sheet proud under open air is stack; set back deep it has stack on one side only.
+        expect("top sheet proud", res("xxppssss"), "ooFFFFFF")
+        expect("top sheet set back deep", res("xxddssss"), "ooooFFFF")
+        // Rows out of line at the end of what was swept wait for what comes next.
+        expect("proud rows at the end of the sweep", res("ssssppp"), "FFFFppp")
+        expect("deep rows at the end of the sweep", res("ssssdd"), "FFFFpp")
+        expect("unseen rows beside a proud run", res("sspp--ss"), "FFpp..FF")
+        // The floor in front of the stack: proud rows that run on to rows nearer still.
+        expect("floor without a floor plane", res("xxssssppppnn"), "ooFFFFoooooo")
+        // The floor plane names proud and near rows, never a row flush with the face,
+        expect("floor plane", res("xxsssssppn", "0000001111"), "ooFFFFFLLL")
+        // and never a row where the LiDAR sees a surface behind the plane.
+        expect("floor plane against the LiDAR", res("ssddss", "111111"), "FFFFFF")
+        // Something proud of the plane away from the stack.
+        expect("proud away from the stack", res("xxppxx"), "oooooo")
+        // A deep run beside a proud run that joined.
+        expect("deep beside proud", res("ssddppss"), "FFFFFFFF")
+
+        // Ends, 1 mm rows. A 25 mm gap inside the pile does not end it; 40 mm of air past each end does.
+        let gap: [(SweepRows.State, Int)] = [(.off, 40), (.face, 60), (.off, 25), (.face, 80), (.off, 40)]
+        expect("ends of a pile with a gap", ends(gap), "true true false 40 204")
+        // The sweep has not gone far enough past the bottom end.
+        expect("bottom end not passed yet", ends(gap, take: 215), "true false false 40 204")
+        // A gap wider than the join: two piles, the longer one is taken.
+        expect("two piles", ends([(.off, 40), (.face, 60), (.off, 45), (.face, 80), (.off, 40)]), "true true false 145 224")
+        // The floor ends a pile at once.
+        expect("floor at the bottom", ends([(.off, 40), (.face, 100), (.floor, 5)]), "true true true 40 139")
+        // Rows that wait are no proof of an end.
+        expect("pending rows past the bottom", ends([(.off, 40), (.face, 100), (.pending, 40)]), "true false false 40 139")
+        // Too little face among the voted rows: the LiDAR is not trusted.
+        expect("LiDAR blind", ends([(.off, 400), (.face, 60), (.off, 40)]), "false false false -1 -1")
+
+        // The counter's rows: three soft rows at each end that faces air, none into the floor.
+        expect("soft ends", rows("xxxxxssssssssssssssssxxxxx", 3), "00111111111111111111111100")
+        expect("no soft end into the floor", rows("xxxxxsssssssssssssssspppnn", 3), "00111111111111111111100000")
+        expect("unseen rows count as stack", rows("----ssssss--xxxxxxxx", 2), "11111111111100000000")
+        expect("too few rows voted", rows("--------------ssssxx", 2), "-")
+        expect("too little face", rows("xxxxxxxxxxxxxxxxssxx", 2), "-")
+        expect("soft rows at 0.59 m", "\(SweepRows.softRows(distance: 0.59, sYmm: 0.35))", "42")
+        expect("soft rows at 0.2 m", "\(SweepRows.softRows(distance: 0.2, sYmm: 0.2))", "40")
+
+        // Rest: five samples half a second apart.
+        let t: [Double] = [0.0, 0.5, 1.0, 1.5, 2.0]
+        expect("still moving", "\(SweepRows.rested(times: t, positionsMM: [0, 40, 80, 82, 85], now: 2.0))", "false")
+        expect("at rest", "\(SweepRows.rested(times: t, positionsMM: [0, 80, 82, 85, 84], now: 2.0))", "true")
+        expect("too little history", "\(SweepRows.rested(times: [1.0, 1.5, 2.0], positionsMM: [82, 85, 84], now: 2.0))", "false")
+        expect("no samples", "\(SweepRows.rested(times: [], positionsMM: [], now: 2.0))", "false")
+
+        let floorFlags: [Bool] = [false, false, false, false, false, true, true, true, true, true]
+        expect("run lengths", SweepRows.runLengths(kinds: SweepRows.kinds("xxxsspp--n"), floor: floorFlags), "x3 s2 P2 =2 N1")
         return failures
     }
 
