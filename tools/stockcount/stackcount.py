@@ -1029,7 +1029,8 @@ class ShotResult:
 def analyze_shot(gray: np.ndarray, K: np.ndarray, depth: np.ndarray | None, Kd: np.ndarray | None,
                  roi: tuple[float, float, float, float], material: str = "plywood",
                  known_t: float | None = None, conf: np.ndarray | None = None,
-                 chroma: tuple[np.ndarray, np.ndarray] | None = None) -> ShotResult:
+                 chroma: tuple[np.ndarray, np.ndarray] | None = None,
+                 edge_dir: np.ndarray | None = None) -> ShotResult:
     if depth is not None and Kd is not None:
         sx = Kd[0, 0] / K[0, 0]
         sy = Kd[1, 1] / K[1, 1]
@@ -1042,7 +1043,10 @@ def analyze_shot(gray: np.ndarray, K: np.ndarray, depth: np.ndarray | None, Kd: 
     dist = float(np.linalg.norm(_ray_plane(K, c, plane)))
     native_mm = dist / K[0, 0] * 1000
     t_lo, t_hi = (0.8 * known_t, 1.1 * known_t) if known_t else (spec["t_min"], spec["t_max"])
-    edge_dir, coherence = edge_direction(gray, roi, (0.8 * t_lo / native_mm, 1.25 * t_hi / native_mm))
+    if edge_dir is None:
+        edge_dir, coherence = edge_direction(gray, roi, (0.8 * t_lo / native_mm, 1.25 * t_hi / native_mm))
+    else:
+        coherence = 0.0
     rect = rectify(gray, K, plane, roi, edge_dir, chroma=chroma)
     valid = on_face_rows(rect, depth, Kd, plane) if depth is not None and Kd is not None else None
     res = analyze_face(rect.face, rect.s_y, rect.s_x, material, known_t, valid=valid,
