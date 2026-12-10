@@ -9,6 +9,7 @@ enum StockCopy {
     static let noEdges = "No repeating sheet edges found. Point at the side of the stack where the sheet edges show."
     static let tooFaint = "The sheet edges were too faint to count."
     static let uneven = "The sheets are not evenly spaced. Mixed thicknesses or a messy stack?"
+    static let plywoodLayers = "Plywood layers can look like sheets. Choose the thickness to be sure."
     static let noDepth = "No usable LiDAR depth here, so the thickness is a guess. The count does not need it."
     static let depthIgnored = "The LiDAR could not see the stack face clearly (glass or mirror), so the ends were found from the picture alone. Check the top and bottom."
 
@@ -122,6 +123,8 @@ enum StockCopy {
     static let customSize = "Custom size"
     static let note = "Note (brand, grade, place)"
     static let save = "Save to Stocktake"
+    /// The same action in the review screen's top bar, short so the title is not cut off.
+    static let saveShort = "Save"
     static let retake = "Retake"
     static let plusOne = "+1"
     static let minusOne = "-1"

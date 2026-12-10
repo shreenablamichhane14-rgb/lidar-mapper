@@ -26,10 +26,15 @@ import stackcount as sc  # noqa: E402
 FAST_GROUP_S = 1.0   # a group of ten confirmed faster than this was not really looked at
 
 
-def recount(face: sf.Face, material: str, known: float | None, catalog: list[float] | None) -> sc.FaceResult:
+def recount(face: sf.Face, material: str, known: float | None, catalog: list[float] | None,
+            kind: str = "photo") -> sc.FaceResult:
+    """The phone's count again: a sweep chooses the sheet pitch on its LiDAR face rows (tight at
+    close range), a photo on the whole picture (its LiDAR rows are widened by 15 mm)."""
     m = material if material in sc.MATERIALS else "other"
     chroma = (face.cb, face.cr) if face.cb is not None else None
-    return sc.analyze_face(face.luma, face.s_y, face.s_x, m, known, catalog, valid=face.on_face, chroma=chroma)
+    pitch_rows = face.on_face if kind == "sweep" else None
+    return sc.analyze_face(face.luma, face.s_y, face.s_x, m, known, catalog, valid=face.on_face, chroma=chroma,
+                           pitch_rows=pitch_rows)
 
 
 def reading_report(folder: Path, sample: dict, r: dict, replay_photos: bool) -> dict:
@@ -44,9 +49,9 @@ def reading_report(folder: Path, sample: dict, r: dict, replay_photos: bool) -> 
         face = sf.read_face_bin(d / "face.bin")
         out["face"] = f"{face.luma.shape[1]}x{face.luma.shape[0]}"
         out["s_y"] = round(face.s_y, 4)
-        out["python"] = recount(face, material, r.get("knownThickness"), catalog).count
+        out["python"] = recount(face, material, r.get("knownThickness"), catalog, kind).count
         if r.get("knownThickness"):
-            out["python_auto"] = recount(face, material, None, catalog).count
+            out["python_auto"] = recount(face, material, None, catalog, kind).count
     if kind == "photo" and replay_photos and (d / "photo.heic").exists():
         try:
             import replay

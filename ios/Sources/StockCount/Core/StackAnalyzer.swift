@@ -164,6 +164,10 @@ enum StackAnalyzer {
         var catalog: [Double]?
         /// Per face row: true where the row lies on the stack face (LiDAR). Nil: unknown.
         var onFace: [Bool]?
+        /// Rows known tightly to be stack face (close-up sweep: LiDAR at short range and the floor
+        /// plane). The sheet pitch is chosen from the first to the last of them; nil: from the
+        /// whole picture.
+        var pitchRows: [Bool]? = nil
     }
 
     // MARK: - Profiles
@@ -222,6 +226,18 @@ enum StackAnalyzer {
         guard let onFace, onFace.count == h,
               let first = onFace.firstIndex(of: true), let last = onFace.lastIndex(of: true) else { return nil }
         return first..<(last + 1)
+    }
+
+    /// Autocorrelation of the boundary evidence at `pitch` over the whole picture, the same
+    /// number choosePitch reports for its pick when it sees the whole picture.
+    static func periodicityAt(evidences evs: [[Double]], pitch: Double, lagHi: Double, height h: Int) -> Double {
+        let maxLag = Int(min(Double(h - 2), (lagHi * 4.5).rounded(.up) + 2))
+        let acfs = evs.map { StackMath.autocorr($0, maxLag: maxLag) }
+        let len = acfs.map(\.count).min() ?? 0
+        var acf = [Double](repeating: 0, count: len)
+        for a in acfs { for i in 0..<len { acf[i] += a[i] } }
+        for i in 0..<len { acf[i] /= Double(max(1, acfs.count)) }
+        return max(0, StackMath.interp(acf, pitch))
     }
 
     static func choosePitch(evidences evs: [[Double]], lagLo: Double, lagHi: Double, height h: Int,
@@ -558,16 +574,24 @@ enum StackAnalyzer {
         var pitchProfiles = profiles
         var hP = h
         var lagHiP = lagHi
-        if let span = faceSpan(input.onFace, height: h), span.count < h {
+        var cropped = false
+        if let span = faceSpan(input.pitchRows, height: h), span.count < h {
             let n = span.count
             if min(lagHi, Double(n) / 3) > max(2, lagLo) {
                 pitchProfiles = profiles.map { Array($0[span]) }
                 hP = n
                 lagHiP = min(lagHi, Double(n) / 3)
+                cropped = true
             }
         }
         let evs = pitchProfiles.map { StackMath.evidence($0, sigma: Tuning.valleySigma, edgeWeight: Tuning.edgeWeight) }
         var (pitch, periodicity, scored) = choosePitch(evidences: evs, lagLo: lagLo, lagHi: lagHiP, height: hP, catalogPx: catalogPx)
+        if pitch > 0 && cropped {
+            // Confidence stays on its old footing, the whole picture: on the face rows alone the
+            // plies of plywood look as regular as sheets and wrong counts came out "high".
+            let full = profiles.map { StackMath.evidence($0, sigma: Tuning.valleySigma, edgeWeight: Tuning.edgeWeight) }
+            periodicity = periodicityAt(evidences: full, pitch: pitch, lagHi: lagHi, height: h)
+        }
         if pitch <= 0, let t = input.knownThickness {
             pitch = t / sY
             periodicity = 0
@@ -606,8 +630,13 @@ enum StackAnalyzer {
         if let t = input.knownThickness, abs(pitchMM - t) / t > 0.07 { reasons.append(StockCopy.notKnown(measured: pitchMM, known: t)) }
         if input.knownThickness == nil, snapped == nil, !catalog.isEmpty { reasons.append(StockCopy.unusual(pitchMM)) }
         for alt in alternatives { reasons.append(StockCopy.alternative(alt.thicknessMM, alt.count)) }
+        // Plywood plies are lines as regular as the sheet seams: with no thickness given the count
+        // can be the plies, so it is never "high".
+        let pliesRisk = material == .plywood && input.knownThickness == nil
+        if pliesRisk { reasons.append(StockCopy.plywoodLayers) }
         let confidence: StackConfidence
-        if agreement >= 0.9 && periodicity >= 0.15 && cv <= 0.12 && pitch >= Tuning.minPitchPx && alternatives.isEmpty {
+        if agreement >= 0.9 && periodicity >= 0.15 && cv <= 0.12 && pitch >= Tuning.minPitchPx && alternatives.isEmpty
+            && !pliesRisk {
             confidence = .high
         } else if agreement >= 0.7 && pitch >= 0.7 * Tuning.minPitchPx {
             confidence = .medium

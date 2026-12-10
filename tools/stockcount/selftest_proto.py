@@ -39,7 +39,7 @@ if __name__ == "__main__":
     # A short stack in a tall picture with the LiDAR face marked (StockSelfTest 2b).
     f = face("glass", 14, 9.0, width=120, top=40, bottom=30, seed=7)
     valid = np.array([40 <= r < 40 + 126 for r in range(f.shape[0])])
-    r = sc.analyze_face(f, 5 / 9, 0.5, "glass", valid=valid)
+    r = sc.analyze_face(f, 5 / 9, 0.5, "glass", valid=valid, pitch_rows=valid)
     print("glass 14 short stack, tall picture ->", r.count, r.confidence, round(r.thickness_mm, 2))
     ok &= r.count == 14 and abs(r.thickness_mm - 5) <= 0.3
     print('ALL OK' if ok else 'FAIL')

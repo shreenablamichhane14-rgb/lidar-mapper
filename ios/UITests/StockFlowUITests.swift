@@ -219,7 +219,11 @@ final class StockFlowUITests: XCTestCase {
             groups += 1
         }
         tap(button(StockCopy.useCheck), "Use This Count")
+        expect(button(StockCopy.checkSheetBySheet), "review screen after the check")
         shot("review-after-check")
+        // Every mark was confirmed: still 14, and not marked as changed by hand.
+        expect(text("14"), "still 14 sheets")
+        XCTAssertFalse(label(containing: StockCopy.adjusted).exists, "a check that changed nothing was shown as adjusted")
         tap(button(StockCopy.retake), "close the review")
     }
 

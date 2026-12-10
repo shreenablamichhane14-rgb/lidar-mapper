@@ -21,11 +21,13 @@ enum StockDemo {
         let stackEnd = top + Int(Double(sheets) * pitch)
         let firstFaceRow = max(0, top - extraFaceRowsAbove)
         let onFace = (0..<face.height).map { $0 >= firstFaceRow && $0 < stackEnd }
+        // A sweep marks its face rows tightly and chooses the pitch on them; a photo does not.
+        let pitchRows: [Bool]? = method == "sweep" ? onFace : nil
         let started = Date()
         func count(_ known: Double?) -> StackCount {
             StackAnalyzer.analyze(StackAnalyzer.Input(face: face, cb: nil, cr: nil, sY: sY, sX: sX, material: material,
                                                       knownThickness: known, catalog: catalog.isEmpty ? nil : catalog,
-                                                      onFace: onFace))
+                                                      onFace: onFace, pitchRows: pitchRows))
         }
         let c = count(knownThickness)
         let auto = knownThickness == nil ? nil : count(nil)
@@ -34,6 +36,6 @@ enum StockDemo {
         return StockReviewModel(count: c, face: face, cb: nil, cr: nil, onFace: onFace, photo: nil, material: material,
                                 knownThickness: knownThickness, method: method, photoData: nil,
                                 geometry: ["s_y_mm": sY, "s_x_mm": sX, "analysis_ms": ms, "demo": 1],
-                                catalog: catalog, autoCount: auto)
+                                catalog: catalog, autoCount: auto, pitchRows: pitchRows)
     }
 }

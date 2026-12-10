@@ -480,7 +480,8 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
             lastLive = now
             liveBusy = true
             let input = StackAnalyzer.Input(face: face.luma, cb: face.cb, cr: face.cr, sY: L.sY * 1000, sX: L.sX * 1000,
-                                            material: material, knownThickness: knownThickness, catalog: catalog, onFace: face.onFace)
+                                            material: material, knownThickness: knownThickness, catalog: catalog, onFace: face.onFace,
+                                            pitchRows: face.onFace)
             analysisQueue.async {
                 let c = StackAnalyzer.analyze(input)
                 self.queue.async { self.liveBusy = false }
@@ -652,7 +653,8 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
         analysisQueue.async {
             let t0 = CACurrentMediaTime()
             let input = StackAnalyzer.Input(face: face.luma, cb: face.cb, cr: face.cr, sY: L.sY * 1000, sX: L.sX * 1000,
-                                            material: material, knownThickness: known, catalog: catalog, onFace: face.onFace)
+                                            material: material, knownThickness: known, catalog: catalog, onFace: face.onFace,
+                                            pitchRows: face.onFace)
             var c = StackAnalyzer.analyze(input)
             if !L.fromDepth { c.reasons.append(StockCopy.noDepth) }
             let ms = (CACurrentMediaTime() - t0) * 1000
@@ -679,7 +681,7 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
                                                     "plane_rms_mm": L.planeRmsMM, "edge_score": L.edgeScore,
                                                     "s_y_mm": L.sY * 1000, "s_x_mm": L.sX * 1000, "analysis_ms": ms,
                                                     "first_row": Double(face.firstRow)],
-                                         catalog: catalog, autoCount: auto, sweepDir: sweepDir)
+                                         catalog: catalog, autoCount: auto, sweepDir: sweepDir, pitchRows: face.onFace)
             DispatchQueue.main.async { self.result = model }
         }
     }

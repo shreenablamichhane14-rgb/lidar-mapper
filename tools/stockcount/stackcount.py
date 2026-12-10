@@ -570,6 +570,15 @@ def snap_thickness(t_mm: float, catalog: list[float], tolerance: float = 0.12) -
     return float(best) if abs(best - t_mm) / best <= tolerance else None
 
 
+def periodicity_at(profiles: list[np.ndarray], pitch: float, lag_hi: float, h: int) -> float:
+    """Autocorrelation of the boundary evidence at `pitch` over the whole picture, the same
+    number choose_pitch reports for its pick when it sees the whole picture."""
+    evs = [evidence(p) for p in profiles]
+    max_lag = int(min(h - 2, math.ceil(lag_hi * 4.5) + 2))
+    acf = np.mean([autocorr(e, max_lag) for e in evs], axis=0)
+    return float(max(0.0, interp(acf, pitch)))
+
+
 def choose_pitch(profiles: list[np.ndarray], lag_lo: float, lag_hi: float, h: int,
                  catalog_px: list[float] | None = None) -> tuple[float, float, list[tuple[float, float, float]]]:
     """Pick the sheet pitch: autocorrelation candidates, each checked by tracking boundaries
@@ -602,9 +611,12 @@ def choose_pitch(profiles: list[np.ndarray], lag_lo: float, lag_hi: float, h: in
 def analyze_face(face: np.ndarray, s_y: float, s_x: float, material: str = "plywood",
                  known_t: float | None = None, catalog: list[float] | None = None,
                  valid: np.ndarray | None = None,
-                 chroma: tuple[np.ndarray, np.ndarray] | None = None) -> FaceResult:
+                 chroma: tuple[np.ndarray, np.ndarray] | None = None,
+                 pitch_rows: np.ndarray | None = None) -> FaceResult:
     """Count the sheets in a rectified face image (rows along the stacking axis). `valid`
-    marks rows that lie on the stack face (from LiDAR); rows off the face are never counted."""
+    marks rows that lie on the stack face (from LiDAR); rows off the face are never counted.
+    `pitch_rows` marks rows known tightly to be stack face: the sheet pitch is chosen from the
+    first to the last of them (None: from the whole picture)."""
     spec = MATERIALS.get(material, MATERIALS["other"])
     catalog = list(spec["catalog"] if catalog is None else catalog)
     if np.isnan(face).any():
@@ -634,13 +646,17 @@ def analyze_face(face: np.ndarray, s_y: float, s_x: float, material: str = "plyw
     # look weak, and their edges can win (a short stack in a tall picture read as 4 thick
     # sheets in place of 14 thin ones). At least three sheets must fit in the span.
     pitch_profiles, h_p, lag_hi_p = profiles, h, lag_hi
-    span = face_span(valid, h)
+    span = face_span(pitch_rows, h)
     if span is not None and span[1] - span[0] < h:
         n_span = span[1] - span[0]
         if min(lag_hi, n_span / 3) > max(2.0, lag_lo):
             pitch_profiles = [p[span[0]:span[1]] for p in profiles]
             h_p, lag_hi_p = n_span, min(lag_hi, n_span / 3)
     pitch, periodicity, scored = choose_pitch(pitch_profiles, lag_lo, lag_hi_p, h_p, cat_px)
+    if pitch > 0 and pitch_profiles is not profiles:
+        # Confidence stays on its old footing, the whole picture: on the face rows alone the
+        # plies of plywood look as regular as sheets and wrong counts came out "high".
+        periodicity = periodicity_at(profiles, pitch, lag_hi, h)
     if pitch <= 0 and known_t:
         pitch, periodicity = known_t / s_y, 0.0
     if pitch <= 0:
@@ -691,8 +707,13 @@ def analyze_face(face: np.ndarray, s_y: float, s_x: float, material: str = "plyw
         reasons.append(f"Measured {pitch_mm:.1f} mm per sheet, which is not one of the usual thicknesses.")
     for t_alt, n_alt in alternatives:
         reasons.append(f"Could also be {t_alt:.1f} mm sheets ({n_alt}). Pick the thickness if you know it.")
+    # Plywood plies are lines as regular as the sheet seams: with no thickness given the count
+    # can be the plies, so it is never "high" (camera benchmark: 15% exact for plywood on auto).
+    plies_risk = material == "plywood" and not known_t
+    if plies_risk:
+        reasons.append("Plywood layers can look like sheets. Choose the thickness to be sure.")
     if (agreement >= 0.9 and periodicity >= 0.15 and cv <= 0.12 and pitch >= MIN_PITCH_PX
-            and not alternatives):
+            and not alternatives and not plies_risk):
         confidence = "high"
     elif agreement >= 0.7 and pitch >= 0.7 * MIN_PITCH_PX:
         confidence = "medium"
@@ -1061,7 +1082,8 @@ def analyze_shot(gray: np.ndarray, K: np.ndarray, depth: np.ndarray | None, Kd: 
                  roi: tuple[float, float, float, float], material: str = "plywood",
                  known_t: float | None = None, conf: np.ndarray | None = None,
                  chroma: tuple[np.ndarray, np.ndarray] | None = None,
-                 edge_dir: np.ndarray | None = None, catalog: list[float] | None = None) -> ShotResult:
+                 edge_dir: np.ndarray | None = None, catalog: list[float] | None = None,
+                 pitch_from: str = "none") -> ShotResult:
     if depth is not None and Kd is not None:
         plane = plane_from_depth(depth, Kd, map_rect(roi, K, Kd), conf)
     else:
@@ -1077,8 +1099,13 @@ def analyze_shot(gray: np.ndarray, K: np.ndarray, depth: np.ndarray | None, Kd: 
         coherence = 0.0
     rect = rectify(gray, K, plane, roi, edge_dir, chroma=chroma)
     valid = on_face_rows(rect, depth, Kd, plane) if depth is not None and Kd is not None else None
+    pitch_rows = None
+    if pitch_from == "core" and valid is not None:
+        pitch_rows = on_face_rows(rect, depth, Kd, plane, dilate_mm=0.0)
+    elif pitch_from == "dilated":
+        pitch_rows = valid
     res = analyze_face(rect.face, rect.s_y, rect.s_x, material, known_t, catalog, valid=valid,
-                       chroma=(rect.cb, rect.cr) if rect.cb is not None else None)
+                       chroma=(rect.cb, rect.cr) if rect.cb is not None else None, pitch_rows=pitch_rows)
     if not plane.from_depth:
         res.reasons.append("No usable LiDAR depth here, so the thickness is a guess. The count does not need it.")
     return ShotResult(face=res, rect=rect, plane=plane, edge_coherence=coherence)

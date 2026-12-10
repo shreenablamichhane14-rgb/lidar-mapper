@@ -11,7 +11,6 @@ struct StockReviewView: View {
     @State private var count: StackCount
     @State private var faceImage: CGImage?
     @State private var offset = 0
-    @State private var toggled = false
     @State private var zoom: ZoomLevel = .fit
     @State private var thickness: Double
     @State private var usedThickness: Double?
@@ -39,7 +38,10 @@ struct StockReviewView: View {
     }
 
     private var total: Int { max(0, count.count + offset) }
-    private var adjusted: Bool { toggled || offset != 0 }
+    /// Whether any sheet flag differs from the counter's own after the last (re)count. A check
+    /// that confirms every mark, or a slot tapped twice, is no change.
+    private var slotsChanged: Bool { count.slots.map(\.sheet) != countedSheets }
+    private var adjusted: Bool { slotsChanged || offset != 0 }
 
     var body: some View {
         NavigationStack {
@@ -60,7 +62,7 @@ struct StockReviewView: View {
                     Button(StockCopy.retake) { onDone(false) }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(StockCopy.save) { save() }.bold().disabled(busy)
+                    Button(StockCopy.saveShort) { save() }.bold().disabled(busy)
                 }
             }
             .overlay {
@@ -82,7 +84,6 @@ struct StockReviewView: View {
                         for i in count.slots.indices where i < session.slots.count { count.slots[i].sheet = session.slots[i].sheet }
                         count.recount()
                         offset = session.record.extraAbove + session.record.extraBelow + session.record.groupOffset
-                        toggled = true
                         checkDone = true
                         LogStore.shared.write("review check: \(session.record.appCount) -> \(session.record.checkedCount), complete \(session.record.complete), \(session.record.answers.count) answers in \(Int(session.record.seconds)) s", category: "stock")
                     }
@@ -221,7 +222,6 @@ struct StockReviewView: View {
         guard let i = count.slots.firstIndex(where: { row >= $0.start && row < $0.end }) else { return }
         count.slots[i].sheet.toggle()
         count.recount()
-        toggled = true
         Haptics.selection()
     }
 
@@ -268,7 +268,8 @@ struct StockReviewView: View {
         busy = true
         let input = StackAnalyzer.Input(face: model.face, cb: model.cb, cr: model.cr, sY: count.sY, sX: count.sX,
                                         material: model.material, knownThickness: t,
-                                        catalog: store.settings.catalog(model.material), onFace: model.onFace)
+                                        catalog: store.settings.catalog(model.material), onFace: model.onFace,
+                                        pitchRows: model.pitchRows)
         DispatchQueue.global(qos: .userInitiated).async {
             let c = StackAnalyzer.analyze(input)
             DispatchQueue.main.async {
@@ -276,7 +277,6 @@ struct StockReviewView: View {
                 count = c
                 countedSheets = c.slots.map(\.sheet)
                 offset = 0
-                toggled = false
                 checkDone = false
                 usedThickness = t
                 busy = false
@@ -317,7 +317,7 @@ struct StockReviewView: View {
         let encoder = StockSampleFile.encoder()
         let result = StockResultFile(count: count, geometry: model.geometry, manualOffset: offset,
                                      knownThickness: usedThickness, method: model.method, material: model.material.rawValue,
-                                     catalog: store.settings.catalog(model.material), algorithmSheets: toggled ? countedSheets : nil)
+                                     catalog: store.settings.catalog(model.material), algorithmSheets: slotsChanged ? countedSheets : nil)
         let face = StockImageIO.uiImage(luma: model.face, cb: model.cb, cr: model.cr, maxSide: 3000)?.pngData()
         store.add(item, evidence: StockEvidence(photoHEIC: model.photoData, facePNG: face, resultJSON: try? encoder.encode(result),
                                                 depthBin: model.depth.map(StockEvidence.depthFile)))

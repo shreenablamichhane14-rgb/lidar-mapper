@@ -79,7 +79,7 @@ enum StockSelfTest {
             let end = top + Int(Double(n) * pitch)
             let mask = (0..<img.height).map { $0 >= top && $0 < end }
             let c = StackAnalyzer.analyze(StackAnalyzer.Input(face: img, cb: nil, cr: nil, sY: 5 / pitch, sX: 0.5, material: .glass,
-                                                              knownThickness: nil, catalog: nil, onFace: mask))
+                                                              knownThickness: nil, catalog: nil, onFace: mask, pitchRows: mask))
             if c.count != n || abs(c.thicknessMM - 5) > 0.3 {
                 failures.append("short glass stack in a tall picture: counted \(c.count) of \(String(format: "%.1f", c.thicknessMM)) mm, expected \(n) of 5 mm")
             }

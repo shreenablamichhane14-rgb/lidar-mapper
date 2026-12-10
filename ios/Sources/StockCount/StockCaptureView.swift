@@ -23,6 +23,9 @@ struct StockReviewModel: Identifiable {
     var autoCount: StackCount? = nil
     /// Raw sweep frames and sweep.json (test stacks), in a temporary folder.
     var sweepDir: URL? = nil
+    /// The rows the sheet pitch was chosen on (see StackAnalyzer.Input.pitchRows), so a recount
+    /// on the review screen chooses it the same way.
+    var pitchRows: [Bool]? = nil
 }
 
 /// Runs the counter on a photo (off the main thread).
