@@ -40,9 +40,15 @@ struct StockSample: Codable, Identifiable {
     var measuredMM: Double?
     /// When the measured and the chosen thickness disagree: "chosen", "measured" or "unsure".
     var thicknessAnswer: String?
+    /// The thickness the person settled on when they said the measured one is right (snapped to
+    /// the shop's list). Nil keeps the one chosen at the start.
+    var settledMM: Double?
     var addedToStocktake = false
 
     func reading(_ kind: String) -> StockSampleReading? { readings.first { $0.kind == kind } }
+
+    /// The thickness for titles and the stocktake line: the settled one, else the chosen one.
+    var finalThicknessMM: Double? { settledMM ?? thicknessMM }
 }
 
 /// A test stack's fixed choices, when a counting screen is opened from Test a Stack.

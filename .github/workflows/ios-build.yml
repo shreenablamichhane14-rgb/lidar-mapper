@@ -122,6 +122,7 @@ jobs:
           assert (s["handCount"], s.get("handCount2"), s["finalCount"], s["status"]) == (15, 14, 14, "confirmed"), s
           assert s["handCountFirst"] and s["check"]["complete"] and s["check"]["checkedCount"] == 14, s["check"]
           assert s["thicknessMM"] == 6 and s.get("thicknessAnswer") == "measured" and abs(s["measuredMM"] - 5) < 0.3, s
+          assert s.get("settledMM") == 5, s.get("settledMM")
           face = sf.read_face_bin(folders[0] / "photo" / "face.bin")
           assert face.on_face is not None and face.cb is None
           print("app-written test stack reads back:", folders[0].name, face.luma.shape, "final", s["finalCount"])

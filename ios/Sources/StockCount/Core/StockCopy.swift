@@ -202,7 +202,9 @@ enum StockCopy {
     static let deleteTest = "Delete Test"
 
     static func testsCount(_ n: Int, megabytes: Double) -> String {
-        "\(n) \(n == 1 ? "test" : "tests"), \(String(format: "%.0f", megabytes)) MB"
+        let size = megabytes < 0.1 ? "under 0.1 MB"
+            : String(format: megabytes < 10 ? "%.1f MB" : "%.0f MB", megabytes)
+        return "\(n) \(n == 1 ? "test" : "tests"), \(size)"
     }
 
     // MARK: Test a Stack (steps)

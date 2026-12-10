@@ -5,6 +5,13 @@ import Foundation
 /// is applied with `.textCase(.uppercase)`.
 enum Copy {
 
+    /// Diagnostics screen: what this iPhone supports, and every module's self-test.
+    enum Diagnostics {
+        static func versionLine(version: String, build: String) -> String {
+            "Version \(version), build \(build): capability and self-test check"
+        }
+    }
+
     /// Projects list (home screen).
     enum Home {
         static let title = "Projects", newScan = "New Scan", searchPrompt = "Search projects"

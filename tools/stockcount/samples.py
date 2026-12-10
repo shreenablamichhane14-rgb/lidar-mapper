@@ -89,8 +89,9 @@ def human_flags(s: dict) -> list[str]:
         flags.append(f"status {s['status']}: final {final} was picked by the person" if final is not None
                      else f"status {s['status']}: no final count")
     if s.get("thicknessAnswer"):
+        settled = f", settled on {s['settledMM']} mm" if s.get("settledMM") else ""
         flags.append(f"thickness: measured {s.get('measuredMM', 0):.2f} mm vs chosen {s.get('thicknessMM')}: "
-                     f"person said {s['thicknessAnswer']}")
+                     f"person said {s['thicknessAnswer']}{settled}")
     return flags
 
 

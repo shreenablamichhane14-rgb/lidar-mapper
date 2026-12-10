@@ -80,6 +80,18 @@ final class StockFlowUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR value == %@", text, text)).firstMatch
     }
 
+    /// Opens Stock Count from the Mapper home screen. Right after the simulator boots a tap can be
+    /// lost (the first run once stayed on the home screen), so a lost tap is tried again.
+    private func openStockCount(file: StaticString = #filePath, line: UInt = #line) {
+        let bar = app.navigationBars[StockCopy.title]
+        let home = text(StockCopy.homeButton)
+        tap(home, "Stock Count on the home screen", timeout: 120, file: file, line: line)
+        for _ in 0..<2 where !bar.waitForExistence(timeout: 20) {
+            if home.exists && home.isHittable { home.tap() }
+        }
+        expect(bar, "Stock Count home", file: file, line: line)
+    }
+
     /// The thickness menu on the first step: it shows the current choice ("Not sure").
     private func chooseThickness(_ t: Double, file: StaticString = #filePath, line: UInt = #line) {
         tap(element(StockCopy.notSure), "thickness menu", file: file, line: line)
@@ -96,8 +108,7 @@ final class StockFlowUITests: XCTestCase {
     func testTestAStack() throws {
         prefix = "stack"
         shot("home")
-        tap(text(StockCopy.homeButton), "Stock Count on the home screen", timeout: 120)
-        expect(app.navigationBars[StockCopy.title], "Stock Count home")
+        openStockCount()
         shot("stock-home")
 
         tap(text(StockCopy.testStack), "Test a Stack")
@@ -171,6 +182,9 @@ final class StockFlowUITests: XCTestCase {
         expect(app.navigationBars[StockCopy.title], "back on Stock Count home")
         tap(text(StockCopy.savedTests), "Saved Tests")
         expect(app.navigationBars[StockCopy.savedTests], "saved tests list")
+        // Titled with the thickness settled on at the end (5 mm), not the one chosen first (6 mm).
+        expect(label(containing: StockCopy.itemTitle(material: StockCopy.materialName(.glass), thickness: StockCopy.mm(5), size: "")),
+               "saved test titled Glass 5 mm")
         shot("saved-tests")
         tap(app.cells.element(boundBy: 0), "the saved test")
         expect(label(containing: StockCopy.statusName(.confirmed)), "status confirmed")
@@ -185,11 +199,14 @@ final class StockFlowUITests: XCTestCase {
     /// warning, then the sheet-by-sheet check opened from there.
     func testReviewAndCheck() throws {
         prefix = "review"
-        tap(text(StockCopy.homeButton), "Stock Count on the home screen", timeout: 120)
-        expect(app.navigationBars[StockCopy.title], "Stock Count home")
+        openStockCount()
         tap(button(StockCopy.demoReview), "Demo Review")
         expect(button(StockCopy.checkSheetBySheet), "review screen", timeout: 30)
         shot("review")
+        // The demo sweep has LiDAR face rows above the stack and no thickness given: the counter
+        // must still find 14 sheets of 5 mm (it once counted 4 of 17.5 mm here).
+        expect(text(StockCopy.measuredThickness(5)), "measured 5.0 mm per sheet")
+        expect(text("14"), "14 sheets")
         tap(button(StockCopy.checkSheetBySheet), "Check Sheet by Sheet")
         let checkBar = app.navigationBars[StockCopy.checkTitle]
         expect(checkBar, "check screen")

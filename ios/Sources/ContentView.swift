@@ -45,7 +45,10 @@ struct ContentView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Mapper").font(.largeTitle.bold())
-                Text("Build 3: capability and self-test check").foregroundStyle(.secondary)
+                Text(Copy.Diagnostics.versionLine(
+                    version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?",
+                    build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"))
+                    .foregroundStyle(.secondary)
                 ForEach(rows, id: \.0) { row in
                     HStack {
                         Image(systemName: row.1 ? "checkmark.circle.fill" : "xmark.circle")

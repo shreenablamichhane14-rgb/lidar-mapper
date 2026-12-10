@@ -594,3 +594,11 @@ the camera prompt:
 
 Units in VoiceOver are spoken in full: `12' 7 3/8"` reads "12 feet 7 and 3 eighths inches",
 `3.845 m` reads "3.845 meters", `±0.6"` reads "plus or minus 0.6 inches".
+
+## 20. Diagnostics
+
+| Element | Copy |
+|---|---|
+| Subtitle | Version {version}, build {build}: capability and self-test check |
+
+The version and build come from the app bundle, so the screen always names the installed build.

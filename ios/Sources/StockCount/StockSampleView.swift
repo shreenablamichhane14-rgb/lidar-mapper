@@ -427,9 +427,18 @@ struct StockSampleView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(StockCopy.thicknessQuestion(measured: mm.measured, chosen: mm.chosen)).font(.callout)
                     HStack {
-                        answerButton(StockCopy.thicknessIsRight(mm.chosen), selected: sample.thicknessAnswer == "chosen") { sample.thicknessAnswer = "chosen" }
-                        answerButton(StockCopy.thicknessIsRight(snap(mm.measured)), selected: sample.thicknessAnswer == "measured") { sample.thicknessAnswer = "measured" }
-                        answerButton(StockCopy.notSure, selected: sample.thicknessAnswer == "unsure") { sample.thicknessAnswer = "unsure" }
+                        answerButton(StockCopy.thicknessIsRight(mm.chosen), selected: sample.thicknessAnswer == "chosen") {
+                            sample.thicknessAnswer = "chosen"
+                            sample.settledMM = nil
+                        }
+                        answerButton(StockCopy.thicknessIsRight(snap(mm.measured)), selected: sample.thicknessAnswer == "measured") {
+                            sample.thicknessAnswer = "measured"
+                            sample.settledMM = snap(mm.measured)
+                        }
+                        answerButton(StockCopy.notSure, selected: sample.thicknessAnswer == "unsure") {
+                            sample.thicknessAnswer = "unsure"
+                            sample.settledMM = nil
+                        }
                     }
                 }
                 .padding(10)
@@ -595,7 +604,10 @@ struct StockSampleView: View {
         s.status = o.status
         s.heightSheets = heightSheets
         s.measuredMM = measuredMM
-        if thicknessMismatch == nil { s.thicknessAnswer = nil }
+        if thicknessMismatch == nil {
+            s.thicknessAnswer = nil
+            s.settledMM = nil
+        }
         s.addedToStocktake = addToStocktake && s.finalCount != nil
         let kept = s
         Task {
@@ -624,12 +636,7 @@ struct StockSampleView: View {
     }
 
     private func addItem(_ s: StockSample, count: Int) {
-        let t: Double?
-        if s.thicknessAnswer == "measured", let m = s.measuredMM {
-            t = snap(m)
-        } else {
-            t = s.thicknessMM ?? s.measuredMM.map { snap($0) }
-        }
+        let t = s.finalThicknessMM ?? s.measuredMM.map { snap($0) }
         let m = checkedTarget?.model ?? sweep ?? photo
         let appCount = s.check?.appCount ?? m?.count.count ?? count
         let item = StockItem(material: s.material, thicknessMM: t, size: s.size, count: count,
@@ -741,7 +748,7 @@ struct SampleRow: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(StockCopy.itemTitle(material: StockCopy.materialName(sample.material),
-                                         thickness: sample.thicknessMM.map { StockCopy.mm($0) } ?? "", size: sample.size?.label ?? ""))
+                                         thickness: sample.finalThicknessMM.map { StockCopy.mm($0) } ?? "", size: sample.size?.label ?? ""))
                     .font(.subheadline)
                 Text("\(StockCopy.statusName(sample.status)), \(sample.created.formatted(date: .abbreviated, time: .shortened))")
                     .font(.caption).foregroundStyle(.secondary)
@@ -816,7 +823,7 @@ struct StockSampleDetailView: View {
             }
         }
         .navigationTitle(StockCopy.itemTitle(material: StockCopy.materialName(s.material),
-                                             thickness: s.thicknessMM.map { StockCopy.mm($0) } ?? "", size: ""))
+                                             thickness: s.finalThicknessMM.map { StockCopy.mm($0) } ?? "", size: ""))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $share) { f in ActivityView(items: [f.url]) }
         .onDisappear { saveNote() }
