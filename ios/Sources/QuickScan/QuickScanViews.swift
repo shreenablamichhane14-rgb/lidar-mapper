@@ -14,6 +14,21 @@ struct HomeView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                Section {
+                    NavigationLink {
+                        StockHomeView()
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(StockCopy.homeButton).font(.headline)
+                                Text(StockCopy.homeButtonDetail).font(.caption).foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "square.stack.3d.up")
+                        }
+                        .frame(minHeight: 50)
+                    }
+                }
                 Section(Copy.Home.newScan) {
                     Button {
                         scanning = true

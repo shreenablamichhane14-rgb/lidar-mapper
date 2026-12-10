@@ -13,6 +13,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  core-test:
+    # The stock counter's Swift core against the Python reference (tools/stockcount), plus the
+    # app's own stock self-test, on the macOS command line. Independent of the app build.
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Python packages
+        run: python -m pip install --quiet numpy scipy
+
+      - name: Fixtures from the Python reference
+        working-directory: tools/stockcount
+        run: python make_fixtures.py /tmp/fixtures --faces 24 --cameras 6
+
+      - name: Build the Swift counter
+        run: swiftc -O -swift-version 5 ios/Sources/StockCount/Core/*.swift tools/stockcount/swift/main.swift -o /tmp/stocktest
+
+      - name: Parity and self-test
+        run: /tmp/stocktest /tmp/fixtures
+
   build:
     runs-on: macos-latest
     timeout-minutes: 30

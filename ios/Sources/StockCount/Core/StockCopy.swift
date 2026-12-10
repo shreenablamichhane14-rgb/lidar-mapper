@@ -1,0 +1,194 @@
+import Foundation
+
+/// Every user-facing string of the stock counter. `Copy.Stock` points here, so views follow the
+/// app rule (text comes from Copy) while the counting core still compiles on its own in CI.
+/// Plain words for a shop floor: say what to do, not how the maths works.
+enum StockCopy {
+    // MARK: Counter reasons (shown under the count)
+    static let tooShort = "The stack is too short in this picture."
+    static let noEdges = "No repeating sheet edges found. Point at the side of the stack where the sheet edges show."
+    static let tooFaint = "The sheet edges were too faint to count."
+    static let uneven = "The sheets are not evenly spaced. Mixed thicknesses or a messy stack?"
+    static let noDepth = "No usable LiDAR depth here, so the thickness is a guess. The count does not need it."
+    static let depthIgnored = "The LiDAR could not see the stack face clearly (glass or mirror), so the ends were found from the picture alone. Check the top and bottom."
+
+    static func tooFewPixels(_ px: Double) -> String {
+        "Each sheet is only \(String(format: "%.1f", px)) pixels thick in this picture. Move closer or use the close-up sweep."
+    }
+
+    static func nearMiss(_ n: Int) -> String {
+        "\(n) \(n == 1 ? "slot" : "slots") next to the counted sheets looked almost like sheets. Check both ends."
+    }
+
+    static func bundles(_ counts: [Int], total: Int) -> String {
+        "Bundles: " + counts.map(String.init).joined(separator: " + ") + " = \(total)."
+    }
+
+    static func filled(_ n: Int) -> String {
+        "\(n) \(n == 1 ? "sheet was" : "sheets were") hard to see and counted from the neighbours. Check them."
+    }
+
+    static func notKnown(measured: Double, known: Double) -> String {
+        "Measured \(String(format: "%.1f", measured)) mm per sheet, not \(mm(known)). Check the thickness."
+    }
+
+    static func unusual(_ measured: Double) -> String {
+        "Measured \(String(format: "%.1f", measured)) mm per sheet, which is not one of the usual thicknesses."
+    }
+
+    static func alternative(_ t: Double, _ n: Int) -> String {
+        "Could also be \(String(format: "%.1f", t)) mm sheets (\(n)). Pick the thickness if you know it."
+    }
+
+    /// "18 mm", "3.5 mm".
+    static func mm(_ value: Double) -> String {
+        value == value.rounded() ? "\(Int(value)) mm" : String(format: "%.1f mm", value)
+    }
+
+    // MARK: Home
+    static let title = "Stock Count"
+    static let homeButton = "Count Sheet Stock"
+    static let homeButtonDetail = "Plywood, glass and mirror stacks"
+    static let photoMode = "Photo Count"
+    static let photoModeDetail = "Stand about 1 m from the stack and take one photo of its edges."
+    static let sweepMode = "Close-Up Sweep"
+    static let sweepModeDetail = "Hold the phone 25 to 40 cm from the edges and move slowly from top to bottom."
+    static let manualMode = "Type a Count"
+    static let currentStocktake = "This Stocktake"
+    static let pastStocktakes = "Earlier Stocktakes"
+    static let newStocktake = "Start New Stocktake"
+    static let noItems = "Nothing counted yet. Count a stack and save it here."
+    static let settings = "Stock Settings"
+    static let export = "Export"
+    static let exportCSV = "Spreadsheet (CSV)"
+    static let shareSummary = "Share Summary"
+    static let totals = "Totals"
+    static let delete = "Delete"
+    static let noLiDAR = "This iPhone has no LiDAR scanner. Photo Count still counts, but the thickness is a guess."
+
+    static func stocktakeName(_ date: String) -> String { "Stocktake \(date)" }
+
+    // MARK: Capture
+    static let material = "Material"
+    static let thickness = "Thickness"
+    static let auto = "Auto"
+    static let shoot = "Count"
+    static let analysing = "Counting..."
+    static let torch = "Light"
+    static let guideHint = "Fit the edges of the stack inside the box. Sheets can run across or up and down."
+    static let cameraOff = "Camera access is off. Turn it on in Settings > Mapper."
+    static let cameraFailed = "The camera could not be started."
+    static let photoFailed = "The photo could not be taken. Try again."
+    static let resizeHint = "Drag the box corners to fit the stack."
+
+    static func distance(_ metres: Double) -> String { String(format: "%.2f m", metres) }
+
+    static let tooClose = "Too close for a photo count. Step back, or use the close-up sweep."
+    static let tooFar = "Too far. Move closer so the stack fills the box."
+    static let goodDistance = "Good distance"
+
+    // MARK: Sweep
+    static let sweepStart = "Start Sweep"
+    static let sweepFinish = "Finish"
+    static let sweepRestart = "Start Again"
+    static let sweepAim = "Hold the phone 25 to 40 cm from the sheet edges, edges level across the screen."
+    static let sweepLocking = "Finding the stack face..."
+    static let sweepGo = "Move slowly along the stack. Keep the edges inside the band."
+    static let sweepSlowDown = "Slow down"
+    static let sweepTooFar = "Move closer to the edges"
+    static let sweepTooClose = "Move back a little"
+    static let sweepLost = "Lost the stack face. Go back a little and hold steady."
+    static let sweepFloor = "Reached the floor"
+    static let sweepEnd = "Reached the end of the stack"
+    static let sweepTracking = "Hold still for a second so tracking can start."
+    static let sweepNoDepth = "This iPhone has no LiDAR scanner, so the close-up sweep is not available."
+
+    static func sweepProgress(_ mm: Double, sheets: Int) -> String {
+        "\(Int(mm.rounded())) mm covered, about \(sheets) sheets so far"
+    }
+
+    // MARK: Review
+    static let reviewTitle = "Check the Count"
+    static let sheets = "sheets"
+    static let sheet = "sheet"
+    static let tapHint = "Tap a slot to add or remove a sheet. Green is counted."
+    static let confidenceHigh = "High confidence"
+    static let confidenceMedium = "Check the ends"
+    static let confidenceLow = "Low confidence: check it"
+    static let confidenceNone = "Could not count"
+    static let recount = "Recount with This Thickness"
+    static let measured = "Measured"
+    static let sizeLabel = "Sheet size"
+    static let customSize = "Custom size"
+    static let note = "Note (brand, grade, place)"
+    static let save = "Save to Stocktake"
+    static let retake = "Retake"
+    static let plusOne = "+1"
+    static let minusOne = "-1"
+    static let photo = "Photo"
+    static let face = "Straightened edges"
+    static let zoom = "Zoom"
+    static let adjusted = "Adjusted by hand"
+
+    static func count(_ n: Int) -> String { "\(n) \(n == 1 ? sheet : sheets)" }
+    static func measuredThickness(_ value: Double) -> String { "Measured \(String(format: "%.1f", value)) mm per sheet" }
+    static func stackHeight(_ value: Double) -> String { "Stack height \(Int(value.rounded())) mm" }
+
+    // MARK: Items and totals
+    static let pieces = "pcs"
+    static let squareFeet = "sq ft"
+    static let method = "Method"
+    static let counted = "Counted"
+
+    static func itemTitle(material: String, thickness: String, size: String) -> String {
+        [material, thickness, size].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    static func totalLine(pieces: Int, sqft: Double) -> String {
+        "\(pieces) pcs, \(String(format: "%.1f", sqft)) sq ft"
+    }
+
+    // MARK: Lists and editing
+    static let renameStocktake = "Rename Stocktake"
+    static let stocktakeNameField = "Name"
+    static let rename = "Rename"
+    static let cancel = "Cancel"
+    static let unknownThickness = "Not set"
+    static let noSize = "No size"
+    static let evidence = "Saved pictures"
+    static let zoomFit = "Whole stack"
+    static let zoomMedium = "Closer"
+    static let zoomClose = "Sheet by sheet"
+
+    // MARK: Settings
+    static let catalogTitle = "Thicknesses"
+    static let thicknessField = "Thickness in mm"
+    static let widthField = "Width ft"
+    static let lengthField = "Length ft"
+    static let catalogFooter = "The thicknesses your shop stocks. Counting snaps to the nearest one."
+    static let sizesTitle = "Sheet Sizes"
+    static let sizesFooter = "Width x length in feet, like 8 x 4. Square feet are worked out from these."
+    static let addThickness = "Add Thickness"
+    static let addSize = "Add Size"
+    static let resetDefaults = "Reset to Defaults"
+
+    static func materialName(_ m: StockMaterial) -> String {
+        switch m {
+        case .plywood: return "Plywood"
+        case .glass: return "Glass"
+        case .mirror: return "Mirror"
+        case .other: return "Other sheets"
+        }
+    }
+
+    static func methodName(_ raw: String) -> String {
+        switch raw {
+        case "photo": return "Photo count"
+        case "sweep": return "Close-up sweep"
+        default: return "Typed in"
+        }
+    }
+
+    // MARK: Self-test
+    static let selfTestName = "Stock count"
+}
