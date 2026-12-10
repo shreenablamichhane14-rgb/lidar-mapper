@@ -118,15 +118,19 @@ jobs:
           s = sf.read_json(folders[0] / "sample.json")
           assert (s["handCount"], s.get("handCount2"), s["finalCount"], s["status"]) == (15, 14, 14, "confirmed"), s
           assert s["handCountFirst"] and s["check"]["complete"] and s["check"]["checkedCount"] == 14, s["check"]
+          assert s["thicknessMM"] == 6 and s.get("thicknessAnswer") == "measured" and abs(s["measuredMM"] - 5) < 0.3, s
           face = sf.read_face_bin(folders[0] / "photo" / "face.bin")
           assert face.on_face is not None and face.cb is None
           print("app-written test stack reads back:", folders[0].name, face.luma.shape, "final", s["finalCount"])
           PY
           cp -R "$SAMPLES" "$RUNNER_TEMP/shots/app-files"
 
-      - name: Screenshots from the test result
+      - name: Screenshots from the test result (only when the direct copies are missing)
         if: always()
-        run: xcrun xcresulttool export attachments --path "$RUNNER_TEMP/ui.xcresult" --output-path "$RUNNER_TEMP/shots/xcresult" || true
+        run: |
+          if ! ls "$RUNNER_TEMP"/shots/*.png >/dev/null 2>&1; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/ui.xcresult" --output-path "$RUNNER_TEMP/shots/xcresult" || true
+          fi
 
       - name: Upload screenshots
         if: always()

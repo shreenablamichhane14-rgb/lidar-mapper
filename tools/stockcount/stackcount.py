@@ -553,6 +553,16 @@ def robust_profile(block: np.ndarray) -> np.ndarray:
     return srt[:, a:b].mean(axis=1)
 
 
+def face_span(valid: np.ndarray | None, h: int) -> tuple[int, int] | None:
+    """The rows from the first to the last one on the stack face (LiDAR), end exclusive."""
+    if valid is None or len(valid) != h:
+        return None
+    idx = np.flatnonzero(valid)
+    if len(idx) == 0:
+        return None
+    return int(idx[0]), int(idx[-1]) + 1
+
+
 def snap_thickness(t_mm: float, catalog: list[float], tolerance: float = 0.12) -> float | None:
     if not catalog:
         return None
@@ -619,7 +629,18 @@ def analyze_face(face: np.ndarray, s_y: float, s_x: float, material: str = "plyw
     lag_hi = min(lag_hi, h / 3)
     if lag_hi <= max(2.0, lag_lo):
         return FaceResult(0, [], 0, 0, None, "none", ["The stack is too short in this picture."], [], 0, 0, 0, [], -1, cols)
-    pitch, periodicity, scored = choose_pitch(profiles, lag_lo, lag_hi, h, cat_px)
+    # The pitch comes from the stack face alone when the LiDAR marked it: the wall above and
+    # the floor below have no seams, so tracking boundaries through them makes the true pitch
+    # look weak, and their edges can win (a short stack in a tall picture read as 4 thick
+    # sheets in place of 14 thin ones). At least three sheets must fit in the span.
+    pitch_profiles, h_p, lag_hi_p = profiles, h, lag_hi
+    span = face_span(valid, h)
+    if span is not None and span[1] - span[0] < h:
+        n_span = span[1] - span[0]
+        if min(lag_hi, n_span / 3) > max(2.0, lag_lo):
+            pitch_profiles = [p[span[0]:span[1]] for p in profiles]
+            h_p, lag_hi_p = n_span, min(lag_hi, n_span / 3)
+    pitch, periodicity, scored = choose_pitch(pitch_profiles, lag_lo, lag_hi_p, h_p, cat_px)
     if pitch <= 0 and known_t:
         pitch, periodicity = known_t / s_y, 0.0
     if pitch <= 0:

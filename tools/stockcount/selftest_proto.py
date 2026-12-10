@@ -36,4 +36,10 @@ if __name__ == "__main__":
         r = sc.analyze_face(f, s_y, 1.0, kind, known_t=pitch * s_y if known else None)
         print(kind, n, pitch, known, '->', r.count, r.confidence, round(r.thickness_mm, 2), r.snapped_mm)
         ok &= r.count == n
+    # A short stack in a tall picture with the LiDAR face marked (StockSelfTest 2b).
+    f = face("glass", 14, 9.0, width=120, top=40, bottom=30, seed=7)
+    valid = np.array([40 <= r < 40 + 126 for r in range(f.shape[0])])
+    r = sc.analyze_face(f, 5 / 9, 0.5, "glass", valid=valid)
+    print("glass 14 short stack, tall picture ->", r.count, r.confidence, round(r.thickness_mm, 2))
+    ok &= r.count == 14 and abs(r.thickness_mm - 5) <= 0.3
     print('ALL OK' if ok else 'FAIL')

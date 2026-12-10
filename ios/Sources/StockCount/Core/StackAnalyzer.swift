@@ -217,6 +217,13 @@ enum StackAnalyzer {
         var height: Double
     }
 
+    /// The rows from the first to the last one on the stack face (LiDAR).
+    static func faceSpan(_ onFace: [Bool]?, height h: Int) -> Range<Int>? {
+        guard let onFace, onFace.count == h,
+              let first = onFace.firstIndex(of: true), let last = onFace.lastIndex(of: true) else { return nil }
+        return first..<(last + 1)
+    }
+
     static func choosePitch(evidences evs: [[Double]], lagLo: Double, lagHi: Double, height h: Int,
                             catalogPx: [Double]) -> (pitch: Double, periodicity: Double, scored: [ScoredPitch]) {
         let maxLag = Int(min(Double(h - 2), (lagHi * 4.5).rounded(.up) + 2))
@@ -544,8 +551,23 @@ enum StackAnalyzer {
         }
         lagHi = min(lagHi, Double(h) / 3)
         if lagHi <= max(2, lagLo) { return .empty(reason: StockCopy.tooShort, sY: sY, sX: sX) }
-        let evs = profiles.map { StackMath.evidence($0, sigma: Tuning.valleySigma, edgeWeight: Tuning.edgeWeight) }
-        var (pitch, periodicity, scored) = choosePitch(evidences: evs, lagLo: lagLo, lagHi: lagHi, height: h, catalogPx: catalogPx)
+        // The pitch comes from the stack face alone when the LiDAR marked it: the wall above and
+        // the floor below have no seams, so tracking boundaries through them makes the true pitch
+        // look weak, and their edges can win (a short stack in a tall picture read as 4 thick
+        // sheets in place of 14 thin ones). At least three sheets must fit in the span.
+        var pitchProfiles = profiles
+        var hP = h
+        var lagHiP = lagHi
+        if let span = faceSpan(input.onFace, height: h), span.count < h {
+            let n = span.count
+            if min(lagHi, Double(n) / 3) > max(2, lagLo) {
+                pitchProfiles = profiles.map { Array($0[span]) }
+                hP = n
+                lagHiP = min(lagHi, Double(n) / 3)
+            }
+        }
+        let evs = pitchProfiles.map { StackMath.evidence($0, sigma: Tuning.valleySigma, edgeWeight: Tuning.edgeWeight) }
+        var (pitch, periodicity, scored) = choosePitch(evidences: evs, lagLo: lagLo, lagHi: lagHiP, height: hP, catalogPx: catalogPx)
         if pitch <= 0, let t = input.knownThickness {
             pitch = t / sY
             periodicity = 0

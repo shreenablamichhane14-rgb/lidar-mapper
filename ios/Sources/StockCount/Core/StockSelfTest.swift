@@ -71,6 +71,20 @@ enum StockSelfTest {
             if c.count != n { failures.append("glass with floor mask: counted \(c.count), expected \(n)") }
         }
 
+        // 2b. A short stack in a tall picture: wall above, floor below, the LiDAR marks the face.
+        // The pitch must come from the face (it once read 4 sheets of 17.5 mm here).
+        do {
+            let n = 14, pitch = 9.0, top = 40, bottom = 30
+            let img = face(.glass, sheets: n, pitch: pitch, width: 120, top: top, bottom: bottom, seed: 7)
+            let end = top + Int(Double(n) * pitch)
+            let mask = (0..<img.height).map { $0 >= top && $0 < end }
+            let c = StackAnalyzer.analyze(StackAnalyzer.Input(face: img, cb: nil, cr: nil, sY: 5 / pitch, sX: 0.5, material: .glass,
+                                                              knownThickness: nil, catalog: nil, onFace: mask))
+            if c.count != n || abs(c.thicknessMM - 5) > 0.3 {
+                failures.append("short glass stack in a tall picture: counted \(c.count) of \(String(format: "%.1f", c.thicknessMM)) mm, expected \(n) of 5 mm")
+            }
+        }
+
         // 3. Sheet direction: lines tilted by 8 degrees.
         do {
             let w = 320, h = 240, tilt = 8.0 * .pi / 180, pitch = 10.0

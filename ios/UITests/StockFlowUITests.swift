@@ -11,6 +11,7 @@ import XCTest
 final class StockFlowUITests: XCTestCase {
     private var app: XCUIApplication!
     private var shotIndex = 0
+    private var prefix = "test"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -23,7 +24,7 @@ final class StockFlowUITests: XCTestCase {
 
     private func shot(_ name: String) {
         shotIndex += 1
-        let label = String(format: "%02d-%@", shotIndex, name)
+        let label = String(format: "%@-%02d-%@", prefix, shotIndex, name)
         let screenshot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = label
@@ -65,7 +66,6 @@ final class StockFlowUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
     }
 
-    /// The thickness menu on the first step: its button shows the current choice.
     /// Typing ends with the keyboard put away (the scroll view dismisses it on a drag), so the
     /// buttons under it can be tapped.
     private func type(_ text: String, into field: XCUIElement, _ what: String) {
@@ -74,21 +74,17 @@ final class StockFlowUITests: XCTestCase {
         app.swipeDown()
     }
 
-    private func chooseThickness(_ t: Double) {
-        let menu = app.buttons.matching(NSPredicate(format: "label == %@ OR value == %@",
-                                                    StockCopy.notSure, StockCopy.notSure)).firstMatch
-        guard menu.waitForExistence(timeout: 4) else {
-            shot("no-thickness-menu")
-            return
-        }
-        menu.tap()
-        let item = app.buttons[StockCopy.mm(t)].firstMatch
-        if item.waitForExistence(timeout: 4) {
-            item.tap()
-        } else {
-            shot("no-thickness-item")
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
-        }
+    /// Any element with exactly this label or value, whatever its type (a menu picker is not
+    /// always a plain button).
+    private func element(_ text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR value == %@", text, text)).firstMatch
+    }
+
+    /// The thickness menu on the first step: it shows the current choice ("Not sure").
+    private func chooseThickness(_ t: Double, file: StaticString = #filePath, line: UInt = #line) {
+        tap(element(StockCopy.notSure), "thickness menu", file: file, line: line)
+        tap(element(StockCopy.mm(t)), "thickness \(StockCopy.mm(t)) in the menu", file: file, line: line)
+        expect(element(StockCopy.mm(t)), "thickness \(StockCopy.mm(t)) chosen", file: file, line: line)
     }
 
     // MARK: - Tests
@@ -98,6 +94,7 @@ final class StockFlowUITests: XCTestCase {
     /// after the disagreement, the thickness question (6 mm chosen, 5 mm measured), save, the
     /// saved tests list and detail, the stocktake line it added.
     func testTestAStack() throws {
+        prefix = "stack"
         shot("home")
         tap(text(StockCopy.homeButton), "Stock Count on the home screen")
         expect(app.navigationBars[StockCopy.title], "Stock Count home")
@@ -162,12 +159,8 @@ final class StockFlowUITests: XCTestCase {
         type("14", into: textField(StockCopy.recountField), "second count field")
         tap(button(StockCopy.next), "Next after the second count")
         expect(label(containing: StockCopy.confirmed(14)), "confirmed 14")
-        let thicknessAnswer = button(StockCopy.thicknessIsRight(5))
-        if thicknessAnswer.waitForExistence(timeout: 2) {
-            thicknessAnswer.tap()
-        } else {
-            shot("no-thickness-question")
-        }
+        // 6 mm chosen, 5 mm measured: the thickness question.
+        tap(button(StockCopy.thicknessIsRight(5)), "5 mm is right")
         shot("step6-confirmed")
         tap(button(StockCopy.saveTest), "Save Test")
         expect(label(containing: StockCopy.savedTitle), "saved", timeout: 30)
@@ -191,6 +184,7 @@ final class StockFlowUITests: XCTestCase {
     /// The review screen of a sweep whose LiDAR saw more face than the camera counted: the end
     /// warning, then the sheet-by-sheet check opened from there.
     func testReviewAndCheck() throws {
+        prefix = "review"
         tap(text(StockCopy.homeButton), "Stock Count on the home screen")
         tap(button(StockCopy.demoReview), "Demo Review")
         expect(button(StockCopy.checkSheetBySheet), "review screen", timeout: 30)
@@ -213,6 +207,7 @@ final class StockFlowUITests: XCTestCase {
 
     /// The Diagnostics screen runs every self-test inside the app itself.
     func testSelfTests() throws {
+        prefix = "diagnostics"
         let diagnostics = app.buttons["Diagnostics"].firstMatch
         if !diagnostics.waitForExistence(timeout: 5) { app.swipeUp() }
         tap(diagnostics, "Diagnostics")
