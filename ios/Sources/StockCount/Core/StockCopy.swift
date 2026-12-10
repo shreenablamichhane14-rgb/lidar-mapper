@@ -337,4 +337,8 @@ enum StockCopy {
 
     // MARK: Self-test
     static let selfTestName = "Stock count"
+
+    // MARK: Simulator test runs (launch argument -stockDemo YES only)
+    static let demoStack = "Use the Demo Stack"
+    static let demoReview = "Demo Review"
 }

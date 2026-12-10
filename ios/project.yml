@@ -38,3 +38,38 @@ targets:
         CODE_SIGN_IDENTITY: ""
         DEVELOPMENT_TEAM: ""
         ENABLE_BITCODE: "NO"
+  # Simulator runs only (CI job ui-test): taps through Stock Count with the demo stack.
+  # Core is compiled in for the UI strings (StockCopy). Never part of the IPA.
+  MapperUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+      - path: Sources/StockCount/Core
+    dependencies:
+      - target: Mapper
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shreehub.mapper.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1"
+        TEST_TARGET_NAME: Mapper
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+schemes:
+  Mapper:
+    build:
+      targets:
+        Mapper: all
+        MapperUITests: [test]
+    run:
+      config: Debug
+    test:
+      # Release: the counter runs at full speed; UI tests need no testability.
+      config: Release
+      targets:
+        - MapperUITests
+    archive:
+      config: Release

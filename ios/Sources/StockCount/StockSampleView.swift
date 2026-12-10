@@ -272,6 +272,12 @@ struct StockSampleView: View {
             readingStatus(photo != nil, StockCopy.photoDone)
             if photo == nil {
                 primary(StockCopy.takePhoto) { capturing = true }
+                if StockDemo.enabled {
+                    secondary(StockCopy.demoStack) {
+                        photo = StockDemo.reading(material: sample.material, knownThickness: sample.thicknessMM,
+                                                  catalog: store.settings.catalog(sample.material), method: "photo")
+                    }
+                }
                 secondary(StockCopy.skip) { go(.sweep) }
             } else {
                 primary(StockCopy.next) { go(.sweep) }

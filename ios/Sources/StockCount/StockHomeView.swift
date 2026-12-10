@@ -13,6 +13,7 @@ struct StockHomeView: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var csvURL: URL?
+    @State private var demoReview: StockReviewModel?
 
     private var sweepSupported: Bool { ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) }
 
@@ -86,6 +87,19 @@ struct StockHomeView: View {
             }
         }
         .navigationTitle(StockCopy.title)
+        .toolbar {
+            if StockDemo.enabled {
+                ToolbarItem(placement: .primaryAction) {
+                    Button(StockCopy.demoReview) {
+                        demoReview = StockDemo.reading(material: .glass, knownThickness: nil, catalog: store.settings.catalog(.glass),
+                                                       method: "sweep", extraFaceRowsAbove: 24)
+                    }
+                }
+            }
+        }
+        .fullScreenCover(item: $demoReview) { model in
+            StockReviewView(model: model, onDone: { _ in demoReview = nil }).environmentObject(store)
+        }
         .fullScreenCover(isPresented: $photoCounting) {
             StockCaptureView(onClose: { photoCounting = false }).environmentObject(store)
         }
