@@ -30,7 +30,7 @@ jobs:
 
       - name: Fixtures from the Python reference
         working-directory: tools/stockcount
-        run: python make_fixtures.py /tmp/fixtures --faces 24 --cameras 6
+        run: python make_fixtures.py /tmp/fixtures --faces 24 --cameras 10
 
       - name: Build the Swift counter
         run: swiftc -O -swift-version 5 ios/Sources/StockCount/Core/*.swift tools/stockcount/swift/main.swift -o /tmp/stocktest

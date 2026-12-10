@@ -26,6 +26,9 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     /// Normalized rectangle of the guide box in the view.
     let guideRect = CGRect(x: 0.08, y: 0.36, width: 0.84, height: 0.28)
+    /// A sweep does not start from farther than this (metres): from there the sheet edges are
+    /// too small in the picture to count. Once it runs, moving away only shows a hint.
+    static let maxStartDistance = 0.55
     /// The AR view's size, used to map the guide box into the camera image (queue only).
     private var viewportSize = CGSize(width: 390, height: 844)
 
@@ -40,6 +43,7 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
     // State used only on `queue`.
     private var lastProcessed: TimeInterval = 0
     private var wantLock = false
+    private var lastFarLog: TimeInterval = 0
     private var lock: Lock?
     private var mosaic: SweepMosaic?
     private var rowCorrection = 0.0
@@ -220,17 +224,31 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
         let centre = plane.intersect(K.ray(c.x, c.y))
         let dist = simd_length(centre)
         let good = plane.fromDepth && plane.inliers >= 0.45 && dist.isFinite
+        // Too far to start. Only when the LiDAR measured the distance: where it is blind (some
+        // glass and mirror) the distance is a guess and must not block the sweep.
+        let tooFar = plane.fromDepth && dist.isFinite && dist > Self.maxStartDistance
         var h = StockCopy.sweepAim
-        if !good {
+        if tooFar {
+            h = StockCopy.sweepMoveCloser(dist)
+        } else if !good {
             h = StockCopy.sweepLocking
-        } else if dist > 0.55 {
-            h = StockCopy.sweepTooFar
         } else if dist < 0.15 {
             h = StockCopy.sweepTooClose
         }
-        publish(hint: h, distance: .some(good ? dist : nil), canStart: true)
+        // The hint carries the distance while too far, so the distance line is left out then.
+        publish(hint: h, distance: .some(good && !tooFar ? dist : nil), canStart: !tooFar)
+        if tooFar, frame.timestamp - lastFarLog > 3 {
+            lastFarLog = frame.timestamp
+            LogStore.shared.write("sweep aim: too far to start, \(String(format: "%.3f", dist)) m (limit \(Self.maxStartDistance) m), plane inliers \(String(format: "%.2f", plane.inliers))", category: "stock")
+        }
         guard wantLock else { return }
         wantLock = false
+        // Start is disabled while too far; this catches a press that was already on its way.
+        guard !tooFar else {
+            LogStore.shared.write("sweep start refused: \(String(format: "%.3f", dist)) m is farther than \(Self.maxStartDistance) m", category: "stock")
+            DispatchQueue.main.async { Haptics.error() }
+            return
+        }
 
         // Lock even without a clean plane: a frontal plane at the measured (or a typical)
         // distance still counts; only the thickness reading suffers.
@@ -481,7 +499,7 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
             liveBusy = true
             let input = StackAnalyzer.Input(face: face.luma, cb: face.cb, cr: face.cr, sY: L.sY * 1000, sX: L.sX * 1000,
                                             material: material, knownThickness: knownThickness, catalog: catalog, onFace: face.onFace,
-                                            pitchRows: face.onFace)
+                                            pitchRows: face.onFace, stackRows: face.onFace)
             analysisQueue.async {
                 let c = StackAnalyzer.analyze(input)
                 self.queue.async { self.liveBusy = false }
@@ -654,7 +672,7 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
             let t0 = CACurrentMediaTime()
             let input = StackAnalyzer.Input(face: face.luma, cb: face.cb, cr: face.cr, sY: L.sY * 1000, sX: L.sX * 1000,
                                             material: material, knownThickness: known, catalog: catalog, onFace: face.onFace,
-                                            pitchRows: face.onFace)
+                                            pitchRows: face.onFace, stackRows: face.onFace)
             var c = StackAnalyzer.analyze(input)
             if !L.fromDepth { c.reasons.append(StockCopy.noDepth) }
             let ms = (CACurrentMediaTime() - t0) * 1000
@@ -681,7 +699,8 @@ final class StockSweepEngine: NSObject, ObservableObject, ARSessionDelegate {
                                                     "plane_rms_mm": L.planeRmsMM, "edge_score": L.edgeScore,
                                                     "s_y_mm": L.sY * 1000, "s_x_mm": L.sX * 1000, "analysis_ms": ms,
                                                     "first_row": Double(face.firstRow)],
-                                         catalog: catalog, autoCount: auto, sweepDir: sweepDir, pitchRows: face.onFace)
+                                         catalog: catalog, autoCount: auto, sweepDir: sweepDir, pitchRows: face.onFace,
+                                         stackRows: face.onFace)
             DispatchQueue.main.async { self.result = model }
         }
     }

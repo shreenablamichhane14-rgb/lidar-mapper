@@ -101,6 +101,13 @@ struct StackCount: Codable {
     var alternatives: [StackAlternative]
     var sY: Double                     // mm per face row
     var sX: Double                     // mm per face column
+    // Added with the LiDAR stack rows and the count along single lines. Optional with defaults,
+    // so results saved by older builds still decode.
+    var fromFace: Int? = nil           // sheets counted from the LiDAR face, not from their look
+    var looksLikeMM: Double? = nil     // a catalog thickness the edges fit better than the chosen one
+    var lineCounts: [Int]? = nil       // the count along each narrow line down the stack
+    var byLines: Bool? = nil           // the lines overruled the count on the averaged edges
+    var fusedCount: Int? = nil         // the count on the averaged edges, before the lines
 
     static func empty(reason: String, sY: Double, sX: Double, pitchPx: Double = 0) -> StackCount {
         StackCount(count: 0, bundleCounts: [], pitchPx: pitchPx, thicknessMM: pitchPx * sY, snappedMM: nil,
@@ -151,6 +158,18 @@ enum StackAnalyzer {
         static let chromaFloor = 0.012
         static let minPitchPx = 5.0
         static let snapTolerance = 0.12
+        /// The count is taken to cover the LiDAR stack rows above this share of their slots.
+        static let fillCover = 0.8
+        /// Between counted sheets a stretch counts when one in this many of its inner seams shows.
+        static let fillSeams = 3
+        /// Rows at each end of the face that must be off the stack for the LiDAR to see it whole.
+        static let endRows = 3
+        /// A thicker sheet is offered when its edges score this much better than the chosen one.
+        static let mismatchScore = 1.5
+        /// A hand-built pile is not parallel, so the averaged edges smear. The stack is also
+        /// counted along `voteStrips` narrow lines, one by one; they overrule the averaged count
+        /// when they differ from it by `voteGap` sheets.
+        static let voteStrips = 12, voteGap = 2
     }
 
     struct Input {
@@ -168,6 +187,9 @@ enum StackAnalyzer {
         /// plane). The sheet pitch is chosen from the first to the last of them; nil: from the
         /// whole picture.
         var pitchRows: [Bool]? = nil
+        /// The rows the LiDAR puts on the stack, not widened. Where the count covers little of
+        /// them, sheets in shadow are counted from them (`fillStack`). Nil: unknown.
+        var stackRows: [Bool]? = nil
     }
 
     // MARK: - Profiles
@@ -415,6 +437,110 @@ enum StackAnalyzer {
         return out
     }
 
+    /// Per boundary: the line is clearly visible in at least half of the strips.
+    static func strongBoundaries(_ feats: [Features]) -> [Bool] {
+        guard let first = feats.first else { return [] }
+        return (0..<first.strong.count).map { i -> Bool in
+            var seen = 0
+            for f in feats where f.strong[i] { seen += 1 }
+            return Double(seen) / Double(feats.count) >= 0.5
+        }
+    }
+
+    /// Per slot: at least half of its rows lie on the stack according to the LiDAR.
+    static func slotsOnStack(beats: [Double], stackRows: [Bool]) -> [Bool] {
+        let n = stackRows.count
+        guard beats.count >= 2 else { return [] }
+        var cum = [Int](repeating: 0, count: n + 1)
+        for i in 0..<n { cum[i + 1] = cum[i] + (stackRows[i] ? 1 : 0) }
+        return (0..<(beats.count - 1)).map { i -> Bool in
+            let a = min(max(StackMath.pyRound(beats[i]), 0), n)
+            let b = min(max(StackMath.pyRound(beats[i + 1]), a + 1), n)
+            return b > a && (cum[b] - cum[a]) * 2 >= b - a
+        }
+    }
+
+    /// What the LiDAR adds to the camera's count. A real stack is messy: sheets sit back in the
+    /// shadow of the sheet above or stand proud of the rest, and such a slot looks nothing like
+    /// the clear sheets, so the slot model drops it. But between two sheets of one stack there is
+    /// only more stack. When the counted sheets cover less than `fillCover` of the slots the
+    /// LiDAR puts on the stack:
+    ///   1. between the first and the last counted sheet, a stretch of slots on the stack counts
+    ///      when seams show in it (one inner boundary in `fillSeams`, or a single slot). Sheets
+    ///      in shadow still show most of their seams (first real stack: 19 of 24 sheets were
+    ///      dropped by their look, with 12 of their 17 inner seams clear). A spacer between two
+    ///      bundles shows none;
+    ///   2. from each end the count goes on over the slots on the stack, as far as the outermost
+    ///      two neighbours that show both their seams (sheets again, so all between is stack),
+    ///      and from there across one hidden seam at a time. It never ends on a slot whose outer
+    ///      seam is not clear: a floor, a batten or a beam flush with the face has no seams.
+    /// `strong` has one flag per boundary, `on` one per slot.
+    static func fillStack(_ labels: [Bool], strong: [Bool], on: [Bool]) -> [Bool] {
+        let m = labels.count
+        guard m > 0, on.count == m, strong.count == m + 1,
+              let a = on.firstIndex(of: true), let b = on.lastIndex(of: true),
+              let first = labels.firstIndex(of: true), let last = labels.lastIndex(of: true) else { return labels }
+        var covered = 0
+        for i in a...b where labels[i] { covered += 1 }
+        if Double(covered) >= Tuning.fillCover * Double(b - a + 1) { return labels }
+        var out = labels
+        var i = first
+        while i <= last {
+            if labels[i] || !on[i] {
+                i += 1
+                continue
+            }
+            var e = i
+            while e + 1 <= last && on[e + 1] && !labels[e + 1] { e += 1 }
+            // The boundaries inside the stretch are i + 1 up to e.
+            var seams = 0
+            if e > i {
+                for t in (i + 1)...e {
+                    if strong[t] { seams += 1 }
+                }
+            }
+            if Tuning.fillSeams * seams >= e - i {
+                for t in i...e { out[t] = true }
+            }
+            i = e + 1
+        }
+        func walk(_ start: Int, _ step: Int) {
+            var stretch: [Int] = []
+            var j = start
+            while j >= 0 && j < m && on[j] {
+                stretch.append(j)
+                j += step
+            }
+            // The slots on the stack run to the end of the list: no end of the stack is in sight
+            // this way, so nothing is added.
+            if j < 0 || j >= m { return }
+            let outer = stretch.map { step > 0 ? strong[$0 + 1] : strong[$0] }
+            let both = stretch.map { strong[$0] && strong[$0 + 1] }
+            var reach = -1
+            if stretch.count >= 2 {
+                for i in 0..<(stretch.count - 1) where both[i] && both[i + 1] { reach = i + 1 }
+            }
+            var k = reach + 1
+            while k < stretch.count {
+                if outer[k] {
+                    reach = k
+                    k += 1
+                } else if k + 1 < stretch.count && outer[k + 1] {
+                    reach = k + 1
+                    k += 2
+                } else {
+                    break
+                }
+            }
+            if reach >= 0 {
+                for t in stretch[0...reach] { out[t] = true }
+            }
+        }
+        walk(first - 1, -1)
+        walk(last + 1, 1)
+        return out
+    }
+
     static func slotLLR(_ f: Features, sizeRatio: [Double]) -> [Double] {
         let w = Tuning.llrWeights
         return (0..<f.sim.count).map { i in
@@ -432,6 +558,7 @@ enum StackAnalyzer {
         var feats: [Features]
         var fused: [Double]
         var labels: [Bool]
+        var filled = 0             // slots counted from the LiDAR stack rows (fillStack)
     }
 
     struct Strip {
@@ -452,8 +579,9 @@ enum StackAnalyzer {
 
     /// Align the strips, track one set of boundaries on the averaged evidence, then label the
     /// slots in two passes: the first finds the clearest sheets, the second measures every slot
-    /// against them, so a busy wall or a pallet cannot set the scale.
-    static func fuseSlots(_ strips: [Strip], pitch: Double, onFace: [Bool]?) -> Fused? {
+    /// against them, so a busy wall or a pallet cannot set the scale. `stackRows` marks the rows
+    /// the LiDAR puts on the stack: where the count covers little of them, it is filled from them.
+    static func fuseSlots(_ strips: [Strip], pitch: Double, onFace: [Bool]?, stackRows: [Bool]? = nil) -> Fused? {
         guard let first = strips.first else { return nil }
         let n = first.evidence.count
         let refIndex = strips.count / 2
@@ -500,7 +628,14 @@ enum StackAnalyzer {
             }
         }
         labels = extendEnds(labels, feats: feats, sizeRatio: sizeRatio, mask: mask)
-        return Fused(beats: beats, offsets: offs, feats: feats, fused: fused, labels: labels)
+        var filled = 0
+        if let stackRows, stackRows.count == first.profile.count {
+            let on = slotsOnStack(beats: beats, stackRows: stackRows)
+            let grown = fillStack(labels, strong: strongBoundaries(feats), on: on)
+            filled = grown.filter { $0 }.count - labels.filter { $0 }.count
+            labels = grown
+        }
+        return Fused(beats: beats, offsets: offs, feats: feats, fused: fused, labels: labels, filled: filled)
     }
 
     struct Counted {
@@ -508,10 +643,11 @@ enum StackAnalyzer {
         var runs: [(Int, Int)]
         var slots: [StackSlot]
         var fused: [Double]
+        var filled = 0             // slots counted from the LiDAR stack rows (fillStack)
     }
 
-    static func countFused(_ strips: [Strip], pitch: Double, onFace: [Bool]?) -> Counted {
-        guard let fz = fuseSlots(strips, pitch: pitch, onFace: onFace) else {
+    static func countFused(_ strips: [Strip], pitch: Double, onFace: [Bool]?, stackRows: [Bool]? = nil) -> Counted {
+        guard let fz = fuseSlots(strips, pitch: pitch, onFace: onFace, stackRows: stackRows) else {
             return Counted(count: 0, runs: [], slots: [], fused: [])
         }
         let m = fz.beats.count - 1
@@ -532,7 +668,42 @@ enum StackAnalyzer {
         var counted = Set<Int>()
         for r in runs { for i in r.0...r.1 { counted.insert(i) } }
         for i in 0..<slots.count { slots[i].sheet = counted.contains(i) }
-        return Counted(count: runs.reduce(0) { $0 + $1.1 - $1.0 + 1 }, runs: runs, slots: slots, fused: fz.fused)
+        return Counted(count: runs.reduce(0) { $0 + $1.1 - $1.0 + 1 }, runs: runs, slots: slots, fused: fz.fused,
+                       filled: fz.filled)
+    }
+
+    /// Column ranges of the lines counted one by one: up to `voteStrips` of them spread over the
+    /// face, each no wider than `stripMM`, so a sheet that slopes across the face stays sharp.
+    static func voteColumns(width w: Int, sX: Double) -> [Range<Int>] {
+        guard w >= 1 else { return [] }
+        var k = max(Tuning.minStrips, min(Tuning.voteStrips, StackMath.pyRound(Double(w) * sX / Tuning.stripMM)))
+        k = max(1, min(k, max(1, w / 4)))
+        // Half a line in columns. From the face width up the line is its whole cell anyway, and a
+        // value without end (sX of 0) must not reach the rounding.
+        let halfExact = Tuning.stripMM / sX / 2
+        var half = max(2, w)
+        if halfExact.isFinite && halfExact < Double(w) { half = max(2, StackMath.pyRound(max(halfExact, 0))) }
+        return (0..<k).map { i -> Range<Int> in
+            let a = i * w / k, b = (i + 1) * w / k
+            let mid = (a + b) / 2
+            let lo = max(a, mid - half)
+            return lo..<max(lo, min(b, mid + half))
+        }
+    }
+
+    /// The count most lines agree on within one sheet, and how many lines agree. Nil when fewer
+    /// than half of the lines (or fewer than three) do. Ties go to the count more lines give
+    /// exactly, then to the smaller count.
+    static func lineVote(_ counts: [Int]) -> (count: Int, agree: Int)? {
+        var best: (count: Int, near: Int, exact: Int)? = nil
+        for n in Set(counts.filter { $0 > 0 }).sorted() {
+            let near = counts.filter { abs($0 - n) <= 1 }.count
+            let exact = counts.filter { $0 == n }.count
+            if let b = best, !(near > b.near || (near == b.near && exact > b.exact)) { continue }
+            best = (count: n, near: near, exact: exact)
+        }
+        guard let b = best, b.near >= max(3, (counts.count + 1) / 2) else { return nil }
+        return (count: b.count, agree: b.near)
     }
 
     // MARK: - Whole face
@@ -549,9 +720,11 @@ enum StackAnalyzer {
         let cols = (0..<k).map { i in (i * w / k)..<((i + 1) * w / k) }
         let profiles = cols.map { robustProfile(face, cols: $0) }
         var chroma: [[[Double]]] = []
+        var chromaPlanes: [FloatImage] = []     // Cb and Cr with their holes filled, when both are given
         if let cb = input.cb, let cr = input.cr, cb.width == w, cr.width == w, cb.height == h, cr.height == h {
             let cbf = filledNaN(cb), crf = filledNaN(cr)
             chroma = cols.map { [robustProfile(cbf, cols: $0), robustProfile(crf, cols: $0)] }
+            chromaPlanes = [cbf, crf]
         }
         var reasons: [String] = []
         var lagLo: Double, lagHi: Double
@@ -598,8 +771,47 @@ enum StackAnalyzer {
         }
         guard pitch > 0 else { return .empty(reason: StockCopy.noEdges, sY: sY, sX: sX) }
 
+        // What the LiDAR adds (sheets counted from its face, the count along single lines) holds
+        // only for a stack it sees whole: both ends. Where the face plane runs on to the edge of
+        // the picture, what lies on it is not all stack (a pallet, the next stack), and a fill or
+        // a line counts that too (first benchmark: 5 mirror sheets came out as 37).
+        var stackRows: [Bool]? = nil
+        if let rows = input.stackRows, rows.count == h, h > 2 * Tuning.endRows, rows.contains(true),
+           !rows.prefix(Tuning.endRows).contains(true), !rows.suffix(Tuning.endRows).contains(true) {
+            stackRows = rows
+        }
         let st = strips(profiles: profiles, chroma: chroma, pitch: pitch)
-        let best = countFused(st, pitch: pitch, onFace: input.onFace)
+        var best = countFused(st, pitch: pitch, onFace: input.onFace, stackRows: stackRows)
+        let fusedCount = best.count
+        // The same stack counted along narrow lines, one at a time. When the lines agree with each
+        // other and not with the averaged count, the sheets do not lie straight across the face and
+        // the lines are right: the count and the marks come from the middle line that gives it.
+        // Only where the LiDAR marks the stack: a narrow line sees little, and with nothing to
+        // hold it to the stack it counts the wall and the floor (5 mirror sheets came out as 34).
+        var lines: [Counted] = []
+        if stackRows != nil {
+            let vcols = voteColumns(width: w, sX: sX)
+            lines.reserveCapacity(vcols.count)
+            for r in vcols {
+                let lineChroma: [[[Double]]] = chromaPlanes.isEmpty ? [] : [chromaPlanes.map { robustProfile($0, cols: r) }]
+                let lineStrips = strips(profiles: [robustProfile(face, cols: r)], chroma: lineChroma, pitch: pitch)
+                lines.append(countFused(lineStrips, pitch: pitch, onFace: input.onFace, stackRows: stackRows))
+            }
+        }
+        let lineCounts = lines.map { $0.count }
+        var byLines: (agree: Int, lines: Int)? = nil
+        if let vote = lineVote(lineCounts), abs(vote.count - best.count) >= Tuning.voteGap {
+            // The line nearest the middle that gives the voted count, the lower one on a tie.
+            let middle = Double(lines.count - 1) / 2
+            var pick = -1
+            for i in 0..<lineCounts.count where lineCounts[i] == vote.count {
+                if pick < 0 || abs(Double(i) - middle) < abs(Double(pick) - middle) { pick = i }
+            }
+            if pick >= 0 {
+                best = lines[pick]
+                byLines = (agree: vote.agree, lines: lines.count)
+            }
+        }
         guard best.count > 0 else { return .empty(reason: StockCopy.tooFaint, sY: sY, sX: sX, pitchPx: pitch) }
         let sheets = best.runs.flatMap { r in (r.0...r.1).map { best.slots[$0] } }
         let bundleCounts = best.runs.map { $0.1 - $0.0 + 1 }
@@ -617,26 +829,76 @@ enum StackAnalyzer {
 
         var alternatives: [StackAlternative] = []
         for alt in scored.dropFirst().prefix(2) where alt.score > 0.5 * scored[0].score && abs(alt.lag - pitch) > 0.15 * pitch {
-            let other = countFused(strips(profiles: profiles, chroma: chroma, pitch: alt.lag), pitch: alt.lag, onFace: input.onFace)
+            let other = countFused(strips(profiles: profiles, chroma: chroma, pitch: alt.lag), pitch: alt.lag, onFace: input.onFace,
+                                   stackRows: stackRows)
             if other.count > 0 { alternatives.append(StackAlternative(thicknessMM: alt.lag * sY, count: other.count)) }
         }
+        // A thickness was chosen, but do the edges agree? The search above only looked near it, so a
+        // wrong choice (8 mm left on from the last stack, the sheets 18 mm) still returns a count.
+        // Look over the whole range once: when a thicker catalog sheet scores clearly better, say so
+        // and offer its count. A finer pitch is never offered: the plies of plywood and the two
+        // edges of a glass sheet repeat at a fraction of the sheet, and score well (12 mm plywood
+        // chosen rightly drew "looks like 6 mm").
+        var looksLike: Double? = nil
+        if let t = input.knownThickness, !scored.isEmpty {
+            let wideLo = material.thicknessRange.lowerBound / sY
+            let wideHi = min(material.thicknessRange.upperBound / sY, Double(h) / 3)
+            if wideHi > max(2, wideLo) {
+                // On the rows the pitch was chosen on, when they are tall enough for the whole range.
+                var hW = h
+                var hiW = wideHi
+                var wideEvs = evs
+                if cropped {
+                    if min(wideHi, Double(hP) / 3) > max(2, wideLo) {
+                        hW = hP
+                        hiW = min(wideHi, Double(hP) / 3)
+                    } else {
+                        wideEvs = profiles.map { StackMath.evidence($0, sigma: Tuning.valleySigma, edgeWeight: Tuning.edgeWeight) }
+                    }
+                }
+                let wide = choosePitch(evidences: wideEvs, lagLo: wideLo, lagHi: hiW, height: hW, catalogPx: catalog.map { $0 / sY })
+                let pW = wide.pitch
+                let snapW: Double? = pW > 0 ? snapThickness(pW * sY, catalog: catalog) : nil
+                if pW > 1.1 * lagHi, let snapW, snapW > t,
+                   let top = wide.scored.first, top.score >= Tuning.mismatchScore * scored[0].score {
+                    let other = countFused(strips(profiles: profiles, chroma: chroma, pitch: pW), pitch: pW, onFace: input.onFace,
+                                           stackRows: stackRows)
+                    if other.count > 0 {
+                        looksLike = snapW
+                        alternatives.insert(StackAlternative(thicknessMM: pW * sY, count: other.count), at: 0)
+                    }
+                }
+            }
+        }
 
+        let fromFace = best.filled
+        let usedLines = byLines != nil
         let cv = lengths.count > 2 ? StackMath.std(lengths) / max(1e-9, StackMath.mean(lengths)) : 1.0
         if pitch < Tuning.minPitchPx { reasons.append(StockCopy.tooFewPixels(pitch)) }
         if nearMiss > 0 { reasons.append(StockCopy.nearMiss(nearMiss)) }
         if bundleCounts.count > 1 { reasons.append(StockCopy.bundles(bundleCounts, total: best.count)) }
-        if doubtful > 0 { reasons.append(StockCopy.filled(doubtful)) }
+        if let byLines { reasons.append(StockCopy.byLines(agree: byLines.agree, lines: byLines.lines, count: best.count)) }
+        if fromFace > 0 {
+            reasons.append(StockCopy.fromFace(fromFace))
+        } else if doubtful > 0 {
+            reasons.append(StockCopy.filled(doubtful))
+        }
         if cv > 0.15 { reasons.append(StockCopy.uneven) }
         if let t = input.knownThickness, abs(pitchMM - t) / t > 0.07 { reasons.append(StockCopy.notKnown(measured: pitchMM, known: t)) }
         if input.knownThickness == nil, snapped == nil, !catalog.isEmpty { reasons.append(StockCopy.unusual(pitchMM)) }
-        for alt in alternatives { reasons.append(StockCopy.alternative(alt.thicknessMM, alt.count)) }
+        if let looks = looksLike, let t = input.knownThickness, let other = alternatives.first {
+            reasons.append(StockCopy.looksLike(apart: other.thicknessMM, looks: looks, known: t, count: other.count))
+        }
+        // The thickness the edges look like has its own line above: it is not repeated here.
+        for alt in alternatives.dropFirst(looksLike == nil ? 0 : 1) { reasons.append(StockCopy.alternative(alt.thicknessMM, alt.count)) }
         // Plywood plies are lines as regular as the sheet seams: with no thickness given the count
-        // can be the plies, so it is never "high".
+        // can be the plies, so it is never "high". Nor is a count taken along single lines, or one
+        // with sheets counted from the LiDAR face.
         let pliesRisk = material == .plywood && input.knownThickness == nil
         if pliesRisk { reasons.append(StockCopy.plywoodLayers) }
         let confidence: StackConfidence
         if agreement >= 0.9 && periodicity >= 0.15 && cv <= 0.12 && pitch >= Tuning.minPitchPx && alternatives.isEmpty
-            && !pliesRisk {
+            && !pliesRisk && !usedLines && fromFace == 0 {
             confidence = .high
         } else if agreement >= 0.7 && pitch >= 0.7 * Tuning.minPitchPx {
             confidence = .medium
@@ -646,6 +908,8 @@ enum StackAnalyzer {
         return StackCount(count: best.count, bundleCounts: bundleCounts, pitchPx: pitch, thicknessMM: pitchMM,
                           snappedMM: snapped, confidence: confidence, reasons: reasons, periodicity: periodicity,
                           agreement: agreement, heightMM: heightMM, slots: best.slots,
-                          runs: best.runs.map { [$0.0, $0.1] }, alternatives: alternatives, sY: sY, sX: sX)
+                          runs: best.runs.map { [$0.0, $0.1] }, alternatives: alternatives, sY: sY, sX: sX,
+                          fromFace: fromFace, looksLikeMM: looksLike, lineCounts: lineCounts, byLines: usedLines,
+                          fusedCount: fusedCount)
     }
 }

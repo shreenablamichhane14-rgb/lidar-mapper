@@ -22,6 +22,14 @@ final class StockStore: ObservableObject {
 
     func folder(_ s: Stocktake) -> URL { Self.root.appendingPathComponent(s.id.uuidString, isDirectory: true) }
 
+    /// The thickness choices for a material: the shop's list, with `current` added when it is not
+    /// on it (a remembered thickness that was settled in a test or came from a recount).
+    func thicknessChoices(_ material: StockMaterial, current: Double) -> [Double] {
+        var c = settings.catalog(material)
+        if current > 0, !c.contains(current) { c.append(current); c.sort() }
+        return c
+    }
+
     func reload() {
         let fm = FileManager.default
         let decoder = JSONDecoder()

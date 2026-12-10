@@ -136,7 +136,82 @@ enum StockSelfTest {
                 failures.append("totals wrong: \(t.map { "\($0.material.rawValue) \($0.pieces) \($0.squareFeet)" })")
             }
         }
+        // 6. The LiDAR fill, the stack rows per slot and the count along single lines.
+        failures += counterChecks()
         failures += sampleChecks()
+        return failures
+    }
+
+    /// The LiDAR fill, the stack rows per slot and the count along single lines, on fixed inputs.
+    /// The expected answers come from the Python reference: tools/stockcount/selftest_proto.py
+    /// checks the same tables.
+    static func counterChecks() -> [String] {
+        var failures: [String] = []
+        func bits(_ s: String) -> [Bool] { s.map { $0 == "1" } }
+        func text(_ a: [Bool]) -> String {
+            var s = ""
+            for v in a { s += (v ? "1" : "0") }
+            return s
+        }
+
+        // fillStack. One character per slot in the counted sheets and in the slots on the stack,
+        // one per boundary in the clear seams (one more than the slots).
+        let fills: [(String, String, String, String, String)] = [
+            // Sheets counted in the middle of the stack, clear seams at both ends: filled to the ends.
+            ("to the ends", "0000001101000000", "11111011111101111", "0011111111111100", "0011111111111100"),
+            // The same with a beam flush with the face below (no seams): the fill stops before it.
+            ("seamless tail", "0000001101000000", "11111011111101100", "0011111111111110", "0011111111111100"),
+            // The stack plane runs on to the last slot below: no end is in sight there, nothing is added that way.
+            ("runs to the edge", "0000001101000000", "11111011111101100", "0011111111111111", "0011111111000000"),
+            // The count covers 8 of the 10 slots on the stack already: nothing is added.
+            ("covered", "0001111111100000", "11111111111111111", "0011111111110000", "0001111111100000"),
+            // No sheet counted at all: nothing is added.
+            ("nothing counted", "0000000000000000", "11111111111111111", "0011111111111100", "0000000000000000"),
+            // One hidden seam above is crossed; below, the stack ends with the last counted sheet.
+            ("hidden seam", "0000001110000000", "11110111111111111", "0001111110000000", "0001111110000000"),
+            // A spacer between two bundles: on the stack, between sheets, but no seam shows in it.
+            ("spacer", "0011100000111000", "11111100001111111", "0011111111111000", "0011100000111000"),
+            // Sheets in shadow between two bundles: half of their seams show, so they count.
+            ("sheets in shadow", "0011100000111000", "11111101011111111", "0011111111111000", "0011111111111000"),
+        ]
+        for (name, sheets, seams, onStack, want) in fills {
+            let got = text(StackAnalyzer.fillStack(bits(sheets), strong: bits(seams), on: bits(onStack)))
+            if got != want { failures.append("fill \(name): \(got), expected \(want)") }
+        }
+
+        // slotsOnStack: 20 rows; the boundaries need rounding (4.5 goes to 4, 12.5 to 12) and
+        // clamping. Slot 1 is exactly half on the stack and counts, slot 3 is a quarter on it and
+        // does not, the last slot lies below the picture.
+        let slotBeats: [Double] = [-2, 4.5, 8, 12.5, 16, 23, 27]
+        let slotsOn = text(StackAnalyzer.slotsOnStack(beats: slotBeats, stackRows: bits("00001100111110001110")))
+        if slotsOn != "011010" { failures.append("slots on stack: \(slotsOn), expected 011010") }
+
+        // lineVote: lines that agree within one sheet, no majority, a full tie (the smaller count
+        // wins), a tie settled by the count more lines give exactly, and no lines at all.
+        let votes: [([Int], [Int]?)] = [
+            ([12, 12, 13, 12, 0, 11, 12, 12], [12, 7]),
+            ([10, 10, 14, 18, 22, 26], nil),
+            ([10, 10, 11, 11], [10, 4]),
+            ([10, 11, 11], [11, 3]),
+            ([], nil),
+        ]
+        for (counts, want) in votes {
+            let got = StackAnalyzer.lineVote(counts).map { [$0.count, $0.agree] }
+            if got != want {
+                failures.append("line vote \(counts): \(String(describing: got)), expected \(String(describing: want))")
+            }
+        }
+
+        // voteColumns: a wide face gives the full number of lines, each 44 columns (half a line
+        // is 22.5 columns, rounded to 22); a narrow face gets one line per 4 columns.
+        let wide: [[Int]] = [[3, 47], [53, 97], [103, 147], [153, 197], [203, 247], [253, 297],
+                             [303, 347], [353, 397], [403, 447], [453, 497], [503, 547], [553, 597]]
+        let narrow: [[Int]] = [[0, 4], [6, 10]]
+        let columns: [(Int, Double, [[Int]])] = [(600, 1.0, wide), (11, 9.0, narrow)]
+        for (w, sX, want) in columns {
+            let got = StackAnalyzer.voteColumns(width: w, sX: sX).map { [$0.lowerBound, $0.upperBound] }
+            if got != want { failures.append("vote columns for width \(w) at \(sX) mm: \(got), expected \(want)") }
+        }
         return failures
     }
 

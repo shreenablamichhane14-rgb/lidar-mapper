@@ -84,9 +84,17 @@ def replay(item_dir: Path, known: float | None = None, show: bool = False, mater
     W, H = int(geo["image_w"]), int(geo["image_h"])
     gray, cb, cr = planes(load_rgb(item_dir / "photo.heic", W, H))
     roi = (geo["roi_x0"] * W, geo["roi_y0"] * H, geo["roi_x1"] * W, geo["roi_y1"] * H)
-    # the phone crops the guide box grown by 3% of the image on each side (CGRect.integral)
-    x0 = max(0, math.floor(roi[0] - 0.03 * W)); y0 = max(0, math.floor(roi[1] - 0.03 * H))
-    x1 = min(W, math.ceil(roi[2] + 0.03 * W)); y1 = min(H, math.ceil(roi[3] + 0.03 * H))
+    if "crop_x0" in geo:
+        # build 12 on: the crop the phone handed to the counter is saved with the photo
+        x0, y0 = int(round(geo["crop_x0"] * W)), int(round(geo["crop_y0"] * H))
+        x1, y1 = int(round(geo["crop_x1"] * W)), int(round(geo["crop_y1"] * H))
+    else:
+        # up to build 11 the phone cropped the guide box grown by 3% of the image on each side
+        # (CGRect.integral). In those builds the box was also counted 0.0649 of the image's long
+        # side higher than it was drawn on the screen: add that to roi_x0 and roi_x1 to get the
+        # box the person saw.
+        x0 = max(0, math.floor(roi[0] - 0.03 * W)); y0 = max(0, math.floor(roi[1] - 0.03 * H))
+        x1 = min(W, math.ceil(roi[2] + 0.03 * W)); y1 = min(H, math.ceil(roi[3] + 0.03 * H))
     g, b_, r_ = gray[y0:y1, x0:x1], cb[y0:y1, x0:x1], cr[y0:y1, x0:x1]
     K = np.array([[geo["fx"], 0, geo["cx"] - x0], [0, geo["fy"], geo["cy"] - y0], [0, 0, 1.0]])
     local = (roi[0] - x0, roi[1] - y0, roi[2] - x0, roi[3] - y0)
@@ -100,7 +108,9 @@ def replay(item_dir: Path, known: float | None = None, show: bool = False, mater
     f = res.face
     row.update(replay=f.count, conf=f.confidence, pitch_mm=round(f.thickness_mm, 2),
                dist=round(res.rect.distance_m, 3), rows=res.rect.face.shape[0], plane=res.plane.from_depth,
-               reasons=f.reasons)
+               reasons=f.reasons, from_face=f.filled, lines=f.line_counts, by_lines=f.by_lines, averaged=f.fused_count,
+               by_height=res.by_height,
+               ends_seen=None if res.span is None else (bool(res.span.closed_start), bool(res.span.closed_end)))
     if show:
         face = np.clip(res.rect.face, 0, 1)
         try:

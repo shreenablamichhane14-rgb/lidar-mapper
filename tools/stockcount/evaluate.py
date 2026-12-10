@@ -25,6 +25,29 @@ import synth  # noqa: E402
 if os.environ.get("SWITCH_COST"):
     sc.SWITCH_COST = float(os.environ["SWITCH_COST"])
 
+# Scene switches for A/B runs: SYNTH_SLANT=1 lays the lower part of every stack at a small angle,
+# SYNTH_GROUND=floor puts a real floor under the stack, SYNTH_LOOSE=1 places the guide box the
+# way people do (one end of the stack outside it, plenty of room at the other end).
+SLANT = os.environ.get("SYNTH_SLANT") == "1"
+GROUND = os.environ.get("SYNTH_GROUND", "flush")
+LOOSE = os.environ.get("SYNTH_LOOSE") == "1"
+
+
+def scene(face, seed: int) -> dict:
+    """The extra scene choices of one case, drawn apart from the case's own random stream so the
+    standard cases stay what they were."""
+    r = np.random.default_rng(seed + 7919)
+    stack_mm = face.bottom - face.top
+    if SLANT and face.count >= 8:
+        i = int(face.count * r.uniform(0.3, 0.7))
+        face.slant = (float(face.starts[i]), float(r.choice([-1, 1]) * r.uniform(0.015, 0.045)))
+    margins = (25.0, 25.0)
+    if LOOSE:
+        cut, room = -r.uniform(0.0, 0.3) * stack_mm, r.uniform(0.1, 0.8) * stack_mm
+        margins = (cut, room) if r.random() < 0.5 else (room, cut)
+    return dict(ground=GROUND, box_margins=margins)
+
+
 THICK = {
     "plywood": [4, 6, 9, 12, 18, 25],
     "glass": [3, 4, 5, 6, 8, 10, 12],
@@ -39,6 +62,7 @@ def face_case(args):
     n_max = int(min(80, 700 / t))
     n = int(rng.integers(5, max(6, n_max)))
     face = synth.make_stack(material, n, t, rng)
+    scene(face, seed)
     # pixel size: what a 12 MP photo gives between 0.5 and 1.3 m
     s = float(rng.uniform(0.17, 0.45))
     img, cb, cr = synth.render_face(face, s_mm=s, rng=rng, s_x_mm=2 * s, color=True)
@@ -61,16 +85,21 @@ def camera_case(args):
     dist = float(rng.uniform(0.6, 1.25))
     # keep the stack inside the frame: the long side of a 4:3 frame covers ~1.33 x distance
     dist = max(dist, (stack_mm + 120) / 1000 / 1.2)
+    extra = scene(face, seed)
     shot = synth.render_camera(face, rng, distance_m=dist, yaw_deg=float(rng.uniform(-25, 25)),
                                pitch_deg=float(rng.uniform(-20, 20)), roll_deg=float(rng.uniform(-8, 8)),
-                               standing=standing, bad_depth=0.15 if material != "plywood" else 0.03)
+                               standing=standing, bad_depth=0.15 if material != "plywood" else 0.03, **extra)
     res = sc.analyze_shot(shot.gray, shot.K, shot.depth, shot.K_depth, shot.roi, material,
                           known_t=t if known else None, conf=shot.confidence, chroma=(shot.cb, shot.cr))
     true_t = float(np.mean(face.thicknesses))
     return dict(seed=seed, material=material, t=t, n=n, est=res.face.count, conf=res.face.confidence,
                 pitch_mm=res.face.thickness_mm, true_mm=true_t, snapped=res.face.snapped_mm,
                 s=res.rect.s_y, px=true_t / max(res.rect.s_y, 1e-6), dist=dist, standing=standing,
-                plane=res.plane.from_depth, reasons=res.face.reasons)
+                plane=res.plane.from_depth, reasons=res.face.reasons,
+                lines=getattr(res.face, "line_counts", None), by_lines=getattr(res.face, "by_lines", None),
+                fused=getattr(res.face, "fused_count", None), filled=getattr(res.face, "filled", None),
+                beyond=getattr(getattr(res, "span", None), "beyond_box", None),
+                by_height=getattr(res, "by_height", None))
 
 
 def report(rows, title):
@@ -110,6 +139,11 @@ def run(kind, n, jobs, known, seed0):
     else:
         rows = [fn(c) for c in cases]
     report(rows, f"{kind} known={known} ({time.time() - t0:.0f} s)")
+    if os.environ.get("EVAL_DUMP"):
+        import json
+        with open(os.environ["EVAL_DUMP"], "w", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, default=lambda o: o.item() if hasattr(o, "item") else str(o)) + "\n")
     return rows
 
 

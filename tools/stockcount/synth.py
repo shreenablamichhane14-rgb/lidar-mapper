@@ -49,6 +49,9 @@ class Face:
     straps: list = field(default_factory=list)    # (x0, x1) white straps across the face
     prints: list = field(default_factory=list)    # (x0, y0, x1, y1) printed marks on the edges
     tex_seed: int = 0
+    # (y, slope): below y (mm) the sheets slope by `slope` mm per mm against the ones above. A
+    # hand-built pile is like that: one bundle lies at a small angle on the next.
+    slant: tuple | None = None
     _tex: dict = field(default_factory=dict, repr=False)
 
     @property
@@ -167,6 +170,9 @@ def face_luma(face: Face, x: np.ndarray, y: np.ndarray, with_region: bool = Fals
     out = np.empty(np.broadcast(x, y).shape)
     x, y = np.broadcast_arrays(x, y)
     warp = face.warp_amp * np.sin(2 * np.pi * x / face.warp_len + face.warp_phase) + face.tilt * (x - face.width / 2)
+    if face.slant is not None:
+        y_s, slope = face.slant
+        warp = warp + slope * (x - face.width / 2) * np.clip((y - y_s) / 20.0, 0.0, 1.0)
     yw = y - warp                                          # undo the common warp
     idx = np.searchsorted(face.starts, yw, side="right") - 1
     idx_c = idx.clip(0, face.count - 1)
@@ -382,9 +388,17 @@ def render_camera(face: Face, rng: np.random.Generator, distance_m: float = 1.0,
                   pitch_deg: float = 0.0, roll_deg: float = 0.0, width: int = 2016, height: int = 1512,
                   hfov_deg: float = 67.4, depth_size=(256, 192), depth_noise_m: float = 0.004,
                   bad_depth: float = 0.0, standing: bool = False, wall_gap_m: float = 0.6,
-                  blur_px=None, noise=None, light=None) -> Shot:
+                  blur_px=None, noise=None, light=None, ground: str = "flush",
+                  box_margins: tuple = (25.0, 25.0)) -> Shot:
     """Pinhole view of the face. `standing` turns the stack 90 degrees (sheets standing on edge,
-    stacking axis horizontal in the image), as glass usually sits on an A-frame."""
+    stacking axis horizontal in the image), as glass usually sits on an A-frame.
+
+    `ground`: "flush" keeps everything past the stack's bottom on the face plane (a pallet or
+    another stack flush with this one). "floor" puts a real floor there: a plane square to the
+    face that runs toward the camera, so the LiDAR sees it nearer than the face (lying stacks:
+    under the bottom sheet; standing sheets: under their lower ends, and open air past the last
+    sheet). `box_margins`: how far the guide box reaches past the first and the last sheet, in
+    mm; a negative value leaves sheets outside the box, as people do."""
     fx = (width / 2) / np.tan(np.radians(hfov_deg) / 2)
     K = np.array([[fx, 0, width / 2], [0, fx, height / 2], [0, 0, 1.0]])
     # Face frame in camera coordinates (x right, y down, z forward). Face x along the edges,
@@ -394,20 +408,49 @@ def render_camera(face: Face, rng: np.random.Generator, distance_m: float = 1.0,
     center_face = np.array([face.width / 2, (face.top + face.bottom) / 2, 0]) / 1000.0
     origin = np.array([0, 0, distance_m]) - R @ center_face
     n_cam = R @ np.array([0, 0, 1.0])                     # face normal in camera frame
+    # The floor in face coordinates: the plane where face axis `f_axis` equals `f_at` (mm), seen
+    # only when the camera is on the stack's side of it.
+    f_axis, f_at = (0, 0.0) if standing else (1, float(face.bottom))
+    cam_f = -(origin @ R) * 1000.0
+    floor_on = ground == "floor" and (cam_f[0] > 0 if standing else cam_f[1] < f_at)
+    f_rng = np.random.default_rng(face.tex_seed + 5)
+    f_tex = f_rng.normal(0, 1, 4096)
+    f_ph = f_rng.uniform(0, 2 * np.pi, 2)
+
     def trace(u, v, Kmat):
         rays = np.stack([(u - Kmat[0, 2]) / Kmat[0, 0], (v - Kmat[1, 2]) / Kmat[1, 1], np.ones_like(u)], -1)
         tt = (n_cam @ origin) / (rays @ n_cam)
         pts = rays * tt[..., None]
         local = (pts - origin) @ R                         # face coords (m)
-        return local[..., 0] * 1000, local[..., 1] * 1000, pts[..., 2]
+        fx_, fy_, z_ = local[..., 0] * 1000, local[..., 1] * 1000, pts[..., 2]
+        if not floor_on:
+            return fx_, fy_, z_, None, None
+        # Rays that meet the floor before they reach the face plane.
+        d = rays @ R[:, f_axis]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            tf = (f_at - cam_f[f_axis]) / 1000.0 / d
+        hit = np.isfinite(tf) & (tf > 0) & (tf < tt)
+        o_axis = 1 if standing else 0                       # the other in-face axis
+        a = cam_f[o_axis] + tf * (rays @ R[:, o_axis]) * 1000.0
+        b = cam_f[2] + tf * (rays @ R[:, 2]) * 1000.0
+        # Concrete: slow patches plus fine grain.
+        ia = np.where(hit, a, 0).astype(np.int64)
+        ib = np.where(hit, b, 0).astype(np.int64)
+        grain = f_tex[(ia * 73 + ib * 151) % 4096]
+        lum_f = 0.42 + 0.05 * np.sin(a / 61.0 + f_ph[0]) * np.sin(b / 47.0 + f_ph[1]) + 0.035 * grain
+        return fx_, fy_, np.where(hit, tf, z_), hit, lum_f
     ss = 2
     us = (np.arange(width * ss) + 0.5) / ss
     vs = (np.arange(height * ss) + 0.5) / ss
     U, V = np.meshgrid(us, vs)
-    fxm, fym, z = trace(U, V, K)
+    fxm, fym, z, on_floor, lum_floor = trace(U, V, K)
     lum, region = face_luma(face, fxm, fym, with_region=True)
     outside = (fxm < 0) | (fxm > face.width) | (fym < 0) | (fym > face.height)
+    if floor_on:
+        outside |= (fym > face.bottom) | on_floor
     lum = np.where(outside, 0.35, lum)
+    if floor_on:
+        lum = np.where(on_floor, lum_floor, lum)
     lum = lum.reshape(height, ss, width, ss).mean(axis=(1, 3))
     gray = _camera_effects(lum, rng, blur_px, noise, light)
     cb, cr = face_chroma(face, region, fxm, fym)
@@ -422,8 +465,10 @@ def render_camera(face: Face, rng: np.random.Generator, distance_m: float = 1.0,
     Kd[0] *= dw / width
     Kd[1] *= dh / height
     U, V = np.meshgrid(np.arange(dw) + 0.5, np.arange(dh) + 0.5)
-    fxm, fym, z = trace(U, V, Kd)
+    fxm, fym, z, on_floor, _ = trace(U, V, Kd)
     beyond = (fym < face.top) | (fxm < 0) | (fxm > face.width)
+    if floor_on:
+        beyond = (beyond | (fym > face.bottom)) & ~on_floor
     depth = np.where(beyond, z + wall_gap_m, z) + rng.normal(0, depth_noise_m, z.shape)
     conf = np.full(z.shape, 2)
     if bad_depth > 0:
@@ -432,7 +477,8 @@ def render_camera(face: Face, rng: np.random.Generator, distance_m: float = 1.0,
         conf = np.where(bad, rng.integers(0, 2, z.shape), conf)
     # ROI: project the stack corners plus a margin.
     m = 25.0
-    corners = np.array([[-m, face.top - m], [face.width + m, face.top - m], [-m, face.bottom + m], [face.width + m, face.bottom + m]])
+    m0, m1 = box_margins
+    corners = np.array([[-m, face.top - m0], [face.width + m, face.top - m0], [-m, face.bottom + m1], [face.width + m, face.bottom + m1]])
     corners[:, 0] = corners[:, 0].clip(0, face.width)
     pts = (R @ np.c_[corners / 1000.0, np.zeros(4)].T).T + origin
     px = (K @ (pts / pts[:, 2:3]).T).T

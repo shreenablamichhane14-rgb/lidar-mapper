@@ -196,7 +196,7 @@ struct StockSampleView: View {
                 Spacer()
                 Picker(StockCopy.thickness, selection: Binding(get: { sample.thicknessMM ?? 0 }, set: { sample.thicknessMM = $0 > 0 ? $0 : nil })) {
                     Text(StockCopy.notSure).tag(0.0)
-                    ForEach(store.settings.catalog(sample.material), id: \.self) { Text(StockCopy.mm($0)).tag($0) }
+                    ForEach(store.thicknessChoices(sample.material, current: sample.thicknessMM ?? 0), id: \.self) { Text(StockCopy.mm($0)).tag($0) }
                 }
                 .pickerStyle(.menu)
                 .disabled(photo != nil || sweep != nil)
@@ -626,6 +626,9 @@ struct StockSampleView: View {
             case .success:
                 samples.reload()
                 if kept.addedToStocktake, let n = kept.finalCount { addItem(kept, count: n) }
+                // The next count of this material starts from the thickness settled here.
+                store.settings.lastMaterial = kept.material
+                store.settings.lastThickness[kept.material.rawValue] = kept.finalThicknessMM ?? 0
                 LogStore.shared.write("sample final: \(kept.finalCount.map { String($0) } ?? "none"), \(kept.status.rawValue), hand \(kept.handCount.map { String($0) } ?? "-")/\(kept.handCount2.map { String($0) } ?? "-"), checked \(kept.check.map { String($0.checkedCount) } ?? "-")", category: "stock")
                 photo = nil
                 sweep = nil

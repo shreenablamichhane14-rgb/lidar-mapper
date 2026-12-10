@@ -349,7 +349,7 @@ struct ManualCountView: View {
                 }
                 Picker(StockCopy.thickness, selection: $thickness) {
                     Text(StockCopy.unknownThickness).tag(0.0)
-                    ForEach(store.settings.catalog(material), id: \.self) { Text(StockCopy.mm($0)).tag($0) }
+                    ForEach(store.thicknessChoices(material, current: thickness), id: \.self) { Text(StockCopy.mm($0)).tag($0) }
                 }
                 Picker(StockCopy.sizeLabel, selection: $size) {
                     Text(StockCopy.noSize).tag(SheetSize?.none)
@@ -376,6 +376,10 @@ struct ManualCountView: View {
                         let item = StockItem(material: material, thicknessMM: thickness > 0 ? thickness : nil, size: size,
                                              count: count, method: "manual", confidence: .high, adjusted: false, note: note)
                         store.add(item, evidence: nil)
+                        // The next count of this material starts from this thickness (0, not set,
+                        // is Auto for the camera).
+                        store.settings.lastMaterial = material
+                        store.settings.lastThickness[material.rawValue] = thickness
                         Haptics.success()
                         onDone()
                     }

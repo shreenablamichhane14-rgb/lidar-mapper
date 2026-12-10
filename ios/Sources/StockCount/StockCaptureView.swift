@@ -26,6 +26,9 @@ struct StockReviewModel: Identifiable {
     /// The rows the sheet pitch was chosen on (see StackAnalyzer.Input.pitchRows), so a recount
     /// on the review screen chooses it the same way.
     var pitchRows: [Bool]? = nil
+    /// The rows the LiDAR puts on the stack, not widened (see StackAnalyzer.Input.stackRows), for
+    /// the same recount.
+    var stackRows: [Bool]? = nil
 }
 
 /// Runs the counter on a photo (off the main thread).
@@ -35,8 +38,14 @@ enum StockPhotoAnalysis {
                     alsoAuto: Bool = false) -> StockReviewModel? {
         let W = CGFloat(photo.image.width), H = CGFloat(photo.image.height)
         let roiPx = CGRect(x: roi.minX * W, y: roi.minY * H, width: roi.width * W, height: roi.height * H)
-        let crop = roiPx.insetBy(dx: -0.03 * W, dy: -0.03 * H)
+        // The box only points at the stack: the counter looks for the stack's real ends up to one
+        // box height beyond it. So the crop is the box grown by its own width to the left and
+        // right and by its own height above and below, cut to the photo (often all of it).
+        let crop = roiPx.insetBy(dx: -roiPx.width, dy: -roiPx.height)
+        let tPlanes = CACurrentMediaTime()
         guard let planes = StockImageIO.planes(from: photo.image, crop: crop) else { return nil }
+        let planesMs = (CACurrentMediaTime() - tPlanes) * 1000
+        LogStore.shared.write("photo input: \(material.rawValue), thickness \(knownThickness.map { String($0) } ?? "auto"), box \(String(format: "%.0fx%.0f", Double(roiPx.width), Double(roiPx.height))), crop \(planes.luma.width)x\(planes.luma.height) at \(planes.originX),\(planes.originY) of \(photo.image.width)x\(photo.image.height), planes \(Int(planesMs)) ms", category: "stock")
         let ox = Double(planes.originX), oy = Double(planes.originY)
         var K = photo.intrinsics
         K.cx -= ox
@@ -56,13 +65,13 @@ enum StockPhotoAnalysis {
         if alsoAuto, knownThickness != nil {
             let a = StackAnalyzer.analyze(StackAnalyzer.Input(face: shot.rect.face, cb: shot.rect.cb, cr: shot.rect.cr, sY: shot.rect.sY,
                                                               sX: shot.rect.sX, material: material, knownThickness: nil,
-                                                              catalog: catalog, onFace: shot.onFace))
+                                                              catalog: catalog, onFace: shot.onFace, stackRows: shot.stackRows))
             LogStore.shared.write("photo count auto: \(a.count) \(a.confidence.rawValue), pitch \(String(format: "%.2f", a.thicknessMM)) mm", category: "stock")
             autoCount = a
         }
         let thumb = UIImage(cgImage: photo.image, scale: 1, orientation: .right)
         // Everything needed to replay this shot on a computer from photo.heic (which carries the
-        // depth map): the guide box, the camera and depth intrinsics, the image sizes.
+        // depth map): the guide box, the crop, the camera and depth intrinsics, the image sizes.
         var geometry: [String: Double] = ["distance_m": shot.rect.distanceM, "tilt_deg": shot.rect.tiltDeg,
                                           "plane_inliers": shot.plane.inliers, "plane_rms_mm": shot.plane.rmsMM,
                                           "edge_score": shot.edgeScore, "s_y_mm": shot.rect.sY, "s_x_mm": shot.rect.sX,
@@ -80,9 +89,34 @@ enum StockPhotoAnalysis {
             geometry["depth_w"] = Double(d.width)
             geometry["depth_h"] = Double(d.height)
         }
+        // The crop the counter was given, normalized to the sensor image like the box.
+        geometry["crop_x0"] = ox / Double(W)
+        geometry["crop_y0"] = oy / Double(H)
+        geometry["crop_x1"] = (ox + Double(planes.luma.width)) / Double(W)
+        geometry["crop_y1"] = (oy + Double(planes.luma.height)) / Double(H)
+        // What the LiDAR found along the stacking axis: the stack's ends in mm from the box centre
+        // on the plane, whether each end was seen, and the sheets that fit in that height.
+        if let span = shot.span {
+            geometry["span_v0"] = span.v0
+            geometry["span_v1"] = span.v1
+            geometry["span_far0"] = span.far0
+            geometry["span_far1"] = span.far1
+            geometry["span_closed_start"] = span.closedStart ? 1 : 0
+            geometry["span_closed_end"] = span.closedEnd ? 1 : 0
+            geometry["span_cut_start"] = span.cutStart ? 1 : 0
+            geometry["span_cut_end"] = span.cutEnd ? 1 : 0
+            let fitText = shot.heightSheets.map { "\($0.lowerBound) to \($0.upperBound)" } ?? "none"
+            let lineText = (c.lineCounts ?? []).map { String($0) }.joined(separator: " ")
+            LogStore.shared.write("photo stack: LiDAR height \(Int(span.heightLo.rounded())) to \(Int(span.heightHi.rounded())) mm, ends seen \(span.closedStart) \(span.closedEnd), picture edge \(span.cutStart) \(span.cutEnd), sheets by height \(fitText), from the face \(c.fromFace ?? 0), averaged count \(c.fusedCount ?? -1), lines [\(lineText)] used \(c.byLines ?? false)", category: "stock")
+        }
+        if let fit = shot.heightSheets {
+            geometry["height_sheets_lo"] = Double(fit.lowerBound)
+            geometry["height_sheets_hi"] = Double(fit.upperBound)
+        }
         return StockReviewModel(count: c, face: shot.rect.face, cb: shot.rect.cb, cr: shot.rect.cr, onFace: shot.onFace,
                                 photo: thumb, material: material, knownThickness: knownThickness, method: "photo",
-                                photoData: photo.fileData, geometry: geometry, depth: photo.depth, catalog: catalog, autoCount: autoCount)
+                                photoData: photo.fileData, geometry: geometry, depth: photo.depth, catalog: catalog, autoCount: autoCount,
+                                stackRows: shot.stackRows)
     }
 }
 
@@ -147,11 +181,19 @@ struct StockCaptureView: View {
                 Color.black.ignoresSafeArea()
                 StockCameraPreview(session: camera.session, bridge: bridge)
                     .ignoresSafeArea()
-                GuideBox(box: $box, bounds: geo.frame(in: .local))
+                // The box lives in the preview's own coordinates (the whole screen, like the
+                // preview), so what is counted is what is inside the box as drawn. In the safe
+                // area's coordinates the counted part sat higher than the drawn box, by the top
+                // inset, and the lowest sheets in the box were left out.
+                GeometryReader { screen in
+                    GuideBox(box: $box, bounds: screen.frame(in: .local))
+                }
+                .ignoresSafeArea()
                 VStack(spacing: 10) {
                     topBar
                     Spacer()
                     status
+                    counting
                     bottomBar
                 }
                 .padding()
@@ -164,10 +206,7 @@ struct StockCaptureView: View {
                 }
             }
             .onAppear {
-                if box == .zero {
-                    let w = geo.size.width * 0.84, h = geo.size.height * 0.5
-                    box = CGRect(x: (geo.size.width - w) / 2, y: geo.size.height * 0.2, width: w, height: h)
-                }
+                if box == .zero { box = Self.defaultBox(safe: geo.size, insets: geo.safeAreaInsets) }
                 if let sample {
                     material = sample.material
                     thickness = sample.thicknessMM ?? 0
@@ -204,12 +243,7 @@ struct StockCaptureView: View {
                         .padding(.horizontal, 12).padding(.vertical, 8).background(.ultraThinMaterial, in: Capsule())
                 }
             }
-            if let sample {
-                Text(StockCopy.sampleSetupLine(sample))
-                    .font(.headline)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
-            } else {
+            if sample == nil {
                 Picker(StockCopy.material, selection: $material) {
                     ForEach(StockMaterial.allCases) { Text(StockCopy.materialName($0)).tag($0) }
                 }
@@ -218,16 +252,43 @@ struct StockCaptureView: View {
                     thickness = store.settings.lastThickness[m.rawValue] ?? 0
                     store.settings.lastMaterial = m
                 }
-                Picker(StockCopy.thickness, selection: $thickness) {
-                    Text(StockCopy.auto).tag(0.0)
-                    ForEach(store.settings.catalog(material), id: \.self) { Text(StockCopy.mm($0)).tag($0) }
-                }
-                .pickerStyle(.menu)
-                .padding(.horizontal, 10).background(.ultraThinMaterial, in: Capsule())
-                .onChange(of: thickness) { _, t in store.settings.lastThickness[material.rawValue] = t }
             }
         }
         .foregroundStyle(.white)
+    }
+
+    /// What this photo will be counted as, right above the shutter where it cannot be missed: the
+    /// material and the thickness. Tapping it opens the thickness choice. In a test the choices
+    /// were made on the first step and are only shown.
+    @ViewBuilder private var counting: some View {
+        if let sample {
+            CountingCapsule(text: StockCopy.sampleSetupLine(sample))
+        } else {
+            Menu {
+                Picker(StockCopy.thickness, selection: $thickness) {
+                    Text(StockCopy.auto).tag(0.0)
+                    ForEach(store.thicknessChoices(material, current: thickness), id: \.self) { Text(StockCopy.mm($0)).tag($0) }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                CountingCapsule(text: StockCopy.countingAs(material, thickness: thickness > 0 ? thickness : nil), choice: true)
+            }
+            .onChange(of: thickness) { _, t in store.settings.lastThickness[material.rawValue] = t }
+        }
+    }
+
+    /// The default box, in the preview's coordinates (`safe` is the safe area's size, `insets`
+    /// its insets on the screen). It fills the part of the preview that the controls leave free,
+    /// below the material row and above the status lines, because that is where people aim the
+    /// stack.
+    private static func defaultBox(safe: CGSize, insets: EdgeInsets) -> CGRect {
+        // What the controls take inside the safe area, with their padding and room for the box's
+        // corner handles: the close button and the material row above; the status lines, the
+        // capsule and the shutter below.
+        let above: CGFloat = 124, below: CGFloat = 282
+        let w = safe.width * 0.84
+        let h = max(160, safe.height - above - below)
+        return CGRect(x: insets.leading + (safe.width - w) / 2, y: insets.top + above, width: w, height: h)
     }
 
     private var status: some View {
@@ -302,6 +363,25 @@ struct StockCaptureView: View {
                 }
             }
         }
+    }
+}
+
+/// What the next count will use, drawn large right above the shutter or the sweep's Start
+/// button: the material and the thickness. `choice` adds the mark of a menu.
+struct CountingCapsule: View {
+    let text: String
+    var choice = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(text).font(.title3.bold())
+            if choice {
+                Image(systemName: "chevron.up.chevron.down").font(.footnote.bold())
+            }
+        }
+        .foregroundStyle(.black)
+        .padding(.horizontal, 18).padding(.vertical, 10)
+        .background(Color.yellow, in: Capsule())
     }
 }
 

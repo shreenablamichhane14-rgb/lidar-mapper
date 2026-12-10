@@ -204,8 +204,9 @@ final class StockFlowUITests: XCTestCase {
         expect(button(StockCopy.checkSheetBySheet), "review screen", timeout: 30)
         shot("review")
         // The demo sweep has LiDAR face rows above the stack and no thickness given: the counter
-        // must still find 14 sheets of 5 mm (it once counted 4 of 17.5 mm here).
-        expect(text(StockCopy.measuredThickness(5)), "measured 5.0 mm per sheet")
+        // must still find 14 sheets of 5 mm (it once counted 4 of 17.5 mm here). The line under
+        // the count says which thickness was used: Auto, with what it measured.
+        expect(text(StockCopy.countedAuto(measured: 5)), "thickness Auto, measured 5.0 mm")
         expect(text("14"), "14 sheets")
         tap(button(StockCopy.checkSheetBySheet), "Check Sheet by Sheet")
         let checkBar = app.navigationBars[StockCopy.checkTitle]

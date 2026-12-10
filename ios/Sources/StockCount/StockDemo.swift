@@ -25,9 +25,10 @@ enum StockDemo {
         let pitchRows: [Bool]? = method == "sweep" ? onFace : nil
         let started = Date()
         func count(_ known: Double?) -> StackCount {
+            // The rows on the stack are passed by a photo and by a sweep alike.
             StackAnalyzer.analyze(StackAnalyzer.Input(face: face, cb: nil, cr: nil, sY: sY, sX: sX, material: material,
                                                       knownThickness: known, catalog: catalog.isEmpty ? nil : catalog,
-                                                      onFace: onFace, pitchRows: pitchRows))
+                                                      onFace: onFace, pitchRows: pitchRows, stackRows: onFace))
         }
         let c = count(knownThickness)
         let auto = knownThickness == nil ? nil : count(nil)
@@ -36,6 +37,6 @@ enum StockDemo {
         return StockReviewModel(count: c, face: face, cb: nil, cr: nil, onFace: onFace, photo: nil, material: material,
                                 knownThickness: knownThickness, method: method, photoData: nil,
                                 geometry: ["s_y_mm": sY, "s_x_mm": sX, "analysis_ms": ms, "demo": 1],
-                                catalog: catalog, autoCount: auto, pitchRows: pitchRows)
+                                catalog: catalog, autoCount: auto, pitchRows: pitchRows, stackRows: onFace)
     }
 }

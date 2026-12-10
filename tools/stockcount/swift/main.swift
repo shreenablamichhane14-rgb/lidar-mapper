@@ -27,6 +27,8 @@ struct Meta: Decodable {
     var py_thickness_mm: Double
     var py_confidence: String
     var py_rows: Int?
+    /// Face cases: [first row, row after the last] the LiDAR would put on the stack.
+    var stack_span: [Int]?
 }
 
 func planes(_ data: Data, count: Int, pixels: Int) -> [[Float]] {
@@ -151,9 +153,24 @@ for url in metas {
     let t0 = Date()
     var result: StackCount
     if m.kind == "face" {
+        // With a stack span the case runs as a photo does: rows on the stack, and the same rows
+        // widened by 15 mm as the rows that may be counted at all.
+        var onFace: [Bool]? = nil
+        var stackRows: [Bool]? = nil
+        if let span = m.stack_span, span.count == 2 {
+            let a = max(0, span[0]), b = min(m.height, span[1])
+            let d = StackMath.pyRound(15.0 / (m.s_y ?? 1))
+            let wa = max(0, span[0] - d), wb = min(m.height, span[1] + d)
+            var rows = [Bool](repeating: false, count: m.height)
+            var wide = [Bool](repeating: false, count: m.height)
+            if a < b { for r in a..<b { rows[r] = true } }
+            if wa < wb { for r in wa..<wb { wide[r] = true } }
+            onFace = wide
+            stackRows = rows
+        }
         result = StackAnalyzer.analyze(StackAnalyzer.Input(face: gray, cb: cb, cr: cr, sY: m.s_y ?? 1, sX: m.s_x ?? 2,
                                                            material: material, knownThickness: m.known_t,
-                                                           catalog: nil, onFace: nil))
+                                                           catalog: nil, onFace: onFace, pitchRows: nil, stackRows: stackRows))
     } else {
         let dw = m.depth_width ?? 0, dh = m.depth_height ?? 0
         var depth = [Float](repeating: 0, count: dw * dh)
@@ -191,7 +208,9 @@ for url in metas {
         camTotal += 1
         if abs(result.count - m.py_count) <= 1 { camNear += 1 }
     }
-    let flag = result.count == m.py_count ? "" : "   <- differs"
+    var flag = result.count == m.py_count ? "" : "   <- differs"
+    if let n = result.fromFace, n > 0 { flag += "  filled \(n)" }
+    if result.byLines == true { flag += "  by lines" }
     print("\(pad(m.name, 12))  \(pad(m.material, 8))  " + String(format: "%5d  %6d  %5d", m.truth, m.py_count, result.count)
           + "  \(pad(m.py_confidence + "/" + result.confidence.rawValue, 16))" + String(format: "%8.0f", ms) + flag)
 }

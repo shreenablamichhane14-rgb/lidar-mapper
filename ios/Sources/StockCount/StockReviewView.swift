@@ -42,6 +42,12 @@ struct StockReviewView: View {
     /// that confirms every mark, or a slot tapped twice, is no change.
     private var slotsChanged: Bool { count.slots.map(\.sheet) != countedSheets }
     private var adjusted: Bool { slotsChanged || offset != 0 }
+    /// Which thickness this count used, shown under the count: the chosen one, or Auto with what
+    /// it measured.
+    private var thicknessLine: String {
+        if let t = usedThickness { return StockCopy.countedAs(t) }
+        return StockCopy.countedAuto(measured: count.thicknessMM)
+    }
 
     var body: some View {
         NavigationStack {
@@ -118,12 +124,14 @@ struct StockReviewView: View {
                     .disabled(total == 0)
                 }
             }
+            Text(thicknessLine).font(.headline)
             HStack(spacing: 8) {
                 confidenceBadge
                 Text("\(StockCopy.materialName(model.material)), \(StockCopy.methodName(model.method).lowercased())")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            if count.thicknessMM > 0 {
+            // With Auto the line above already gives the measured thickness.
+            if usedThickness != nil, count.thicknessMM > 0 {
                 Text(StockCopy.measuredThickness(count.thicknessMM)).font(.footnote)
             }
             if count.heightMM > 0 {
@@ -269,7 +277,7 @@ struct StockReviewView: View {
         let input = StackAnalyzer.Input(face: model.face, cb: model.cb, cr: model.cr, sY: count.sY, sX: count.sX,
                                         material: model.material, knownThickness: t,
                                         catalog: store.settings.catalog(model.material), onFace: model.onFace,
-                                        pitchRows: model.pitchRows)
+                                        pitchRows: model.pitchRows, stackRows: model.stackRows)
         DispatchQueue.global(qos: .userInitiated).async {
             let c = StackAnalyzer.analyze(input)
             DispatchQueue.main.async {
@@ -322,6 +330,14 @@ struct StockReviewView: View {
         store.add(item, evidence: StockEvidence(photoHEIC: model.photoData, facePNG: face, resultJSON: try? encoder.encode(result),
                                                 depthBin: model.depth.map(StockEvidence.depthFile)))
         store.settings.lastSize[model.material.rawValue] = size
+        // The next count of this material starts from the thickness given for this one (picked
+        // before the count or recounted here), as the shop lists it. A count on Auto leaves the
+        // next one on Auto: what Auto measured is not a thickness anybody chose, and on plywood
+        // it can be the plies.
+        let shopList = store.settings.catalog(model.material)
+        let given = usedThickness.map { StackAnalyzer.snapThickness($0, catalog: shopList) ?? $0 }
+        store.settings.lastMaterial = model.material
+        store.settings.lastThickness[model.material.rawValue] = given ?? 0
         Haptics.success()
         onDone(true)
     }

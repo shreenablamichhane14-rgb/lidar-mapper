@@ -88,6 +88,12 @@ enum StockCopy {
     static let tooFar = "Too far. Move closer so the stack fills the box."
     static let goodDistance = "Good distance"
 
+    /// What the next count will use, shown above the shutter and above the sweep's Start button:
+    /// "Plywood, 8 mm", or "Plywood, Auto" when no thickness is chosen.
+    static func countingAs(_ m: StockMaterial, thickness: Double?) -> String {
+        "\(materialName(m)), \(thickness.map { mm($0) } ?? auto)"
+    }
+
     // MARK: Sweep
     static let sweepStart = "Start Sweep"
     static let sweepFinish = "Finish"
@@ -106,6 +112,12 @@ enum StockCopy {
 
     static func sweepProgress(_ mm: Double, sheets: Int) -> String {
         "\(Int(mm.rounded())) mm covered, about \(sheets) sheets so far"
+    }
+
+    /// Shown while the stack face is too far away for the sweep to start, with the distance now.
+    static func sweepMoveCloser(_ metres: Double) -> String {
+        guard metres.isFinite, metres < 10 else { return sweepTooFar }
+        return "Move closer: \(Int((metres * 100).rounded())) cm now. 25 to 40 cm is best."
     }
 
     // MARK: Review
@@ -136,6 +148,13 @@ enum StockCopy {
     static func count(_ n: Int) -> String { "\(n) \(n == 1 ? sheet : sheets)" }
     static func measuredThickness(_ value: Double) -> String { "Measured \(String(format: "%.1f", value)) mm per sheet" }
     static func stackHeight(_ value: Double) -> String { "Stack height \(Int(value.rounded())) mm" }
+
+    /// Which thickness the count used, under the count: a chosen one, or Auto with what it measured.
+    static func countedAs(_ thickness: Double) -> String { "Counted as \(mm(thickness)) sheets" }
+
+    static func countedAuto(measured: Double) -> String {
+        measured > 0 ? "Thickness: Auto, measured \(String(format: "%.1f", measured)) mm" : "Thickness: Auto"
+    }
 
     // MARK: Items and totals
     static let pieces = "pcs"

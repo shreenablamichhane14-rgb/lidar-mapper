@@ -63,6 +63,7 @@ struct StockSweepView: View {
                 topBar
                 Spacer()
                 status
+                counting
                 buttons
             }
             .padding()
@@ -127,10 +128,13 @@ struct StockSweepView: View {
                 }
             }
             if let sample {
-                Text(StockCopy.sampleSetupLine(sample))
-                    .font(.headline)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
+                // Before the sweep runs this is shown above Start (`counting`).
+                if !showsStart {
+                    Text(StockCopy.sampleSetupLine(sample))
+                        .font(.headline)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
             } else if engine.phase == .aiming {
                 Picker(StockCopy.material, selection: $material) {
                     ForEach(StockMaterial.allCases) { Text(StockCopy.materialName($0)).tag($0) }
@@ -141,19 +145,43 @@ struct StockSweepView: View {
                     store.settings.lastMaterial = m
                     configure()
                 }
-                Picker(StockCopy.thickness, selection: $thickness) {
-                    Text(StockCopy.auto).tag(0.0)
-                    ForEach(store.settings.catalog(material), id: \.self) { Text(StockCopy.mm($0)).tag($0) }
+            }
+        }
+        .foregroundStyle(.white)
+    }
+
+    /// True while the Start button is on the screen (see `buttons`).
+    private var showsStart: Bool {
+        switch engine.phase {
+        case .aiming, .failed: return true
+        case .sweeping, .finishing: return false
+        }
+    }
+
+    /// What this sweep will be counted as, right above Start where it cannot be missed: the
+    /// material and the thickness. Tapping it opens the thickness choice. In a test the choices
+    /// were made on the first step and are only shown. Left out once the sweep runs: the status
+    /// lines need the room then.
+    @ViewBuilder private var counting: some View {
+        if showsStart {
+            if let sample {
+                CountingCapsule(text: StockCopy.sampleSetupLine(sample))
+            } else {
+                Menu {
+                    Picker(StockCopy.thickness, selection: $thickness) {
+                        Text(StockCopy.auto).tag(0.0)
+                        ForEach(store.thicknessChoices(material, current: thickness), id: \.self) { Text(StockCopy.mm($0)).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    CountingCapsule(text: StockCopy.countingAs(material, thickness: thickness > 0 ? thickness : nil), choice: true)
                 }
-                .pickerStyle(.menu)
-                .padding(.horizontal, 10).background(.ultraThinMaterial, in: Capsule())
                 .onChange(of: thickness) { _, t in
                     store.settings.lastThickness[material.rawValue] = t
                     configure()
                 }
             }
         }
-        .foregroundStyle(.white)
     }
 
     private var status: some View {

@@ -78,6 +78,38 @@ MIN_PITCH_PX = 5.0         # below this the camera cannot separate the sheets re
 EDGE_SEARCH_PX = 600       # the edge-direction search works on the ROI scaled to this size
 EDGE_FINE_STEP_DEG = 0.2   # finest angular step of the edge search (smaller for wide boxes)
 EDGE_REFINE_DEG = 2.5      # search this far either side of each histogram peak
+# A real stack is not a plane: hand-stacked sheets stick out or sit back by centimetres, and the
+# wall behind a stack is usually metres away. (First real photos, 2026-12: a stack at 1.85 m in
+# front of a wall at 4.5 m, its top sheets 9 cm proud of the rest.)
+DETAIL_FLOOR = 0.02        # plane vote of a depth point with no fine detail on it (a plain wall)
+DETAIL_CAP_PCT = 97.0      # detail above this percentile counts no more (a strap, a label)
+DETAIL_REACH = 0.02        # a depth point shares the detail found within this share of the box side
+FRONT_M = 0.15             # a sheet may stand this far proud of the stack face
+BEHIND_M = 0.03            # ... or sit back this far (or the depth tolerance, if that is more)
+BEHIND_FAR_M = 0.06        # the widest a sheet may sit back: rows up to here may still be counted
+FILL_SEAMS = 3             # a stretch between counted sheets counts when one in this many of its inner seams shows
+FILL_COVER = 0.8           # the count is taken to cover the LiDAR face above this share of its slots
+MISMATCH_SCORE = 1.5       # a thicker sheet is offered when its edges score this much better
+# A hand-built pile is not parallel: one bundle lies at a small angle to the next, so no single
+# direction lines up every sheet across the face and the averaged edges smear (first real stack:
+# the lower third lay 1.5 degrees off the rest, a sheet and a half over the width). A narrow line
+# down the stack still sees every edge, so the stack is also counted along several lines.
+VOTE_STRIPS = 12           # lines down the stack that are counted one by one
+VOTE_GAP = 2               # the lines overrule the averaged count when they differ by this much
+# The guide box only points at the stack. Along the stacking axis the LiDAR finds where the stack
+# starts and ends, up to STACK_REACH box heights beyond the box (both first real photos had the
+# stack's lowest sheets under the box).
+STACK_REACH = 1.0
+STACK_STEP_MM = 2.0        # row spacing of the search for the stack's ends
+STACK_JOIN_MM = 30.0       # rows off the stack no longer than this do not end it (a LiDAR hole)
+STACK_MARGIN_MM = 40.0     # background kept beyond each end of the stack found
+STACK_MIN_MM = 15.0        # shorter than this is no stack
+STACK_RAGGED_MM = 60.0     # a ragged end reaches at most this far past the rows that are surely stack
+END_SEEN_MM = 10.0         # this much past an end must be in the picture, and off the plane, for the end to be seen
+END_ROWS = 3               # rows at each end of the face that must be off the stack for it to be seen whole
+STACK_INSIDE = 0.5         # the stack found is taken whole when at least this share of it lies in the box
+AIR_MAX = 0.07             # sheets lying on each other leave up to this much air (share of the height)
+HEIGHT_SLACK = 1           # the count may leave the range the height gives by this many sheets
 
 
 @dataclass
@@ -98,6 +130,7 @@ class StripResult:
     runs: list[tuple[int, int]]      # (first slot, last slot) of every counted bundle
     beats: list[float]
     slots: list[Slot]
+    filled: int = 0                  # slots counted from the LiDAR face (fill_stack)
 
 
 @dataclass
@@ -118,6 +151,11 @@ class FaceResult:
     strip_cols: list[tuple[int, int]]
     candidates: list[tuple[float, float]] = field(default_factory=list)   # (pitch mm, score)
     alternatives: list[tuple[float, int]] = field(default_factory=list)   # (thickness mm, count)
+    filled: int = 0                      # sheets counted from the LiDAR face, not from their look
+    looks_like_mm: float | None = None   # a catalog thickness the edges fit better than the chosen one
+    line_counts: list[int] = field(default_factory=list)   # the count along each narrow line
+    by_lines: bool = False               # the lines overruled the averaged count
+    fused_count: int = 0                 # the count on the averaged edges, before the lines
 
 
 # ---------------------------------------------------------------------------------------------
@@ -435,6 +473,7 @@ class Fused:
     fused: np.ndarray
     labels: np.ndarray
     ref: np.ndarray | None
+    filled: int = 0
 
 
 def _shift(e: np.ndarray, off: int) -> np.ndarray:
@@ -448,7 +487,8 @@ def _shift(e: np.ndarray, off: int) -> np.ndarray:
 
 
 def fuse_slots(profiles: list[np.ndarray], pitch: float, valid: np.ndarray | None = None,
-               chroma_profiles: list[tuple[np.ndarray, np.ndarray]] | None = None) -> Fused | None:
+               chroma_profiles: list[tuple[np.ndarray, np.ndarray]] | None = None,
+               stack_rows: np.ndarray | None = None) -> Fused | None:
     """Align the strips, track one set of boundaries on the averaged evidence, then label the
     slots in two passes: the first finds the clearest sheets, the second measures every slot
     against them (the stack calibrates itself, so a busy wall or pallet cannot set the scale)."""
@@ -485,7 +525,97 @@ def fuse_slots(profiles: list[np.ndarray], pitch: float, valid: np.ndarray | Non
             feats, fused, labels = run_pass(ref)
     if EXTEND_ENDS:
         labels = extend_ends(labels, feats, size_ratio, vmask)
-    return Fused(beats, offs, feats, size_ratio, fused, labels, ref)
+    filled = 0
+    if stack_rows is not None and len(stack_rows) == len(profiles[0]):
+        on = slots_on_stack(beats, stack_rows)
+        strong = np.mean(np.array([f["strong"] for f in feats]), axis=0) >= 0.5
+        grown = fill_stack(labels, strong, on)
+        filled = int(grown.sum() - labels.sum())
+        labels = grown
+    return Fused(beats, offs, feats, size_ratio, fused, labels, ref, filled)
+
+
+def slots_on_stack(beats: np.ndarray, stack_rows: np.ndarray) -> np.ndarray:
+    """Per slot: at least half of its rows lie on the stack according to the LiDAR."""
+    n = len(stack_rows)
+    cum = np.concatenate([[0], np.cumsum(stack_rows.astype(np.int64))])
+    out = np.zeros(len(beats) - 1, dtype=bool)
+    for i in range(len(beats) - 1):
+        a = int(min(max(round(float(beats[i])), 0), n))
+        b = int(min(max(round(float(beats[i + 1])), a + 1), n))
+        out[i] = b > a and (cum[b] - cum[a]) * 2 >= (b - a)
+    return out
+
+
+def fill_stack(labels: np.ndarray, strong: np.ndarray, on: np.ndarray) -> np.ndarray:
+    """What the LiDAR adds to the camera's count. A real stack is messy: sheets sit back in the
+    shadow of the sheet above or stand proud of the rest, and such a slot looks nothing like the
+    clear sheets, so the slot model drops it. But between two sheets of one stack there is only
+    more stack. When the counted sheets cover less than FILL_COVER of the slots the LiDAR puts on
+    the stack:
+      1. between the first and the last counted sheet, a stretch of slots on the stack counts
+         when seams show in it (one inner boundary in FILL_SEAMS, or a single slot). Sheets in
+         shadow still show most of their seams (first real stack: 19 of 24 sheets were dropped
+         by their look, with 12 of their 17 inner seams clear). A spacer between two bundles
+         shows none;
+      2. from each end the count goes on over the slots on the stack, as far as the outermost
+         two neighbours that show both their seams (sheets again, so all between is stack), and
+         from there across one hidden seam at a time. It never ends on a slot whose outer seam
+         is not clear: a floor, a batten or a beam flush with the face has no seams. And only
+         toward an end the LiDAR sees: where the face plane runs on to the edge of the picture
+         (a pallet or another stack flush with this one) nothing says where this stack stops,
+         and the camera's own count stands.
+    `strong` has one flag per boundary, `on` one per slot."""
+    m = len(labels)
+    idx = np.flatnonzero(on)
+    if m == 0 or len(idx) == 0 or not labels.any():
+        return labels
+    a, b = int(idx[0]), int(idx[-1])
+    if labels[a:b + 1].sum() >= FILL_COVER * (b - a + 1):
+        return labels
+    out = labels.copy()
+    counted = np.flatnonzero(labels)
+    first, last = int(counted[0]), int(counted[-1])
+    j = first
+    while j <= last:
+        if labels[j] or not on[j]:
+            j += 1
+            continue
+        e = j
+        while e + 1 <= last and on[e + 1] and not labels[e + 1]:
+            e += 1
+        inner = strong[j + 1:e + 1]
+        if FILL_SEAMS * int(inner.sum()) >= len(inner):
+            out[j:e + 1] = True
+        j = e + 1
+
+    def walk(j: int, step: int) -> None:
+        stretch: list[int] = []
+        while 0 <= j < m and on[j]:
+            stretch.append(j)
+            j += step
+        if not 0 <= j < m:
+            return
+        outer = [bool(strong[t + 1] if step > 0 else strong[t]) for t in stretch]
+        both = [bool(strong[t] and strong[t + 1]) for t in stretch]
+        reach = -1
+        for k in range(len(stretch) - 1):
+            if both[k] and both[k + 1]:
+                reach = k + 1
+        k = reach + 1
+        while k < len(stretch):
+            if outer[k]:
+                reach, k = k, k + 1
+            elif k + 1 < len(stretch) and outer[k + 1]:
+                reach, k = k + 1, k + 2
+            else:
+                break
+        for t in stretch[:reach + 1]:
+            out[t] = True
+
+    walk(first - 1, -1)
+    walk(last + 1, 1)
+    return out
 
 
 def extend_ends(labels: np.ndarray, feats: list[dict], size_ratio: np.ndarray,
@@ -515,11 +645,12 @@ def extend_ends(labels: np.ndarray, feats: list[dict], size_ratio: np.ndarray,
 
 
 def count_fused(profiles: list[np.ndarray], pitch: float, valid: np.ndarray | None = None,
-                chroma_profiles: list[tuple[np.ndarray, np.ndarray]] | None = None) -> tuple[StripResult, list[float], np.ndarray]:
+                chroma_profiles: list[tuple[np.ndarray, np.ndarray]] | None = None,
+                stack_rows: np.ndarray | None = None) -> tuple[StripResult, list[float], np.ndarray]:
     """Count with all strips at once (median of the per-strip slot scores, so a strip under a
     strap or a printed mark cannot outvote the rest). Returns the result, per-strip offsets and
     the fused per-slot score."""
-    fz = fuse_slots(profiles, pitch, valid, chroma_profiles)
+    fz = fuse_slots(profiles, pitch, valid, chroma_profiles, stack_rows)
     if fz is None:
         return StripResult(0, [], [], []), [], np.zeros(0)
     beats, labels, fused = fz.beats, fz.labels, fz.fused
@@ -539,7 +670,38 @@ def count_fused(profiles: list[np.ndarray], pitch: float, valid: np.ndarray | No
     for i, sl in enumerate(slots):
         sl.sheet = i in counted
     count = sum(b - a + 1 for a, b in runs)
-    return StripResult(count=count, runs=runs, beats=[float(x) for x in beats], slots=slots), [float(x) for x in fz.offsets], fused
+    res = StripResult(count=count, runs=runs, beats=[float(x) for x in beats], slots=slots)
+    res.filled = fz.filled
+    return res, [float(x) for x in fz.offsets], fused
+
+
+def vote_columns(w: int, s_x: float) -> list[tuple[int, int]]:
+    """Column ranges of the lines counted one by one: up to VOTE_STRIPS of them spread over the
+    face, each no wider than STRIP_MM, so a sheet that slopes across the face stays sharp."""
+    k = int(np.clip(round(w * s_x / STRIP_MM), MIN_STRIPS, VOTE_STRIPS))
+    k = max(1, min(k, max(1, w // 4)))
+    half = max(2, int(round(STRIP_MM / s_x / 2)))
+    cols = []
+    for i in range(k):
+        a, b = int(i * w / k), int((i + 1) * w / k)
+        mid = (a + b) // 2
+        cols.append((max(a, mid - half), min(b, mid + half)))
+    return cols
+
+
+def line_vote(counts: list[int]) -> tuple[int, int] | None:
+    """The count most lines agree on within one sheet, and how many lines agree. None when fewer
+    than half of the lines (or fewer than three) do. Ties go to the count more lines give
+    exactly, then to the smaller count."""
+    best = None
+    for n in sorted(set(c for c in counts if c > 0)):
+        near = sum(1 for c in counts if abs(c - n) <= 1)
+        exact = sum(1 for c in counts if c == n)
+        if best is None or (near, exact) > (best[1], best[2]):
+            best = (n, near, exact)
+    if best is None or best[1] < max(3, (len(counts) + 1) // 2):
+        return None
+    return best[0], best[1]
 
 
 def robust_profile(block: np.ndarray) -> np.ndarray:
@@ -612,16 +774,26 @@ def analyze_face(face: np.ndarray, s_y: float, s_x: float, material: str = "plyw
                  known_t: float | None = None, catalog: list[float] | None = None,
                  valid: np.ndarray | None = None,
                  chroma: tuple[np.ndarray, np.ndarray] | None = None,
-                 pitch_rows: np.ndarray | None = None) -> FaceResult:
+                 pitch_rows: np.ndarray | None = None,
+                 stack_rows: np.ndarray | None = None) -> FaceResult:
     """Count the sheets in a rectified face image (rows along the stacking axis). `valid`
     marks rows that lie on the stack face (from LiDAR); rows off the face are never counted.
     `pitch_rows` marks rows known tightly to be stack face: the sheet pitch is chosen from the
-    first to the last of them (None: from the whole picture)."""
+    first to the last of them (None: from the whole picture). `stack_rows` marks the rows the
+    LiDAR puts on the stack, not widened: where the count covers little of them, sheets in
+    shadow are counted from them (fill_stack)."""
     spec = MATERIALS.get(material, MATERIALS["other"])
     catalog = list(spec["catalog"] if catalog is None else catalog)
     if np.isnan(face).any():
         face = np.where(np.isfinite(face), face, np.nanmean(face))
     h, w = face.shape
+    # What the LiDAR adds (sheets counted from its face, the count along single lines) holds
+    # only for a stack it sees whole: both ends. Where the face plane runs on to the edge of the
+    # picture, what lies on it is not all stack (a pallet, the next stack), and a fill or a line
+    # counts that too (first benchmark: 5 mirror sheets came out as 37).
+    if stack_rows is not None and not (len(stack_rows) == h and h > 2 * END_ROWS and stack_rows.any()
+                                       and not stack_rows[:END_ROWS].any() and not stack_rows[-END_ROWS:].any()):
+        stack_rows = None
     k = int(np.clip(round(w * s_x / STRIP_MM), MIN_STRIPS, MAX_STRIPS))
     k = max(1, min(k, max(1, w // 4)))
     cols = [(int(i * w / k), int((i + 1) * w / k)) for i in range(k)]
@@ -663,7 +835,31 @@ def analyze_face(face: np.ndarray, s_y: float, s_x: float, material: str = "plyw
         return FaceResult(0, [], 0, 0, None, "none", ["No repeating sheet edges found. Point at the side of the stack where the sheet edges show."],
                           [], 0, 0, 0, [], -1, cols)
 
-    fused_res, offsets, fused = count_fused(profiles, pitch, valid, chroma_profiles)
+    fused_res, offsets, fused = count_fused(profiles, pitch, valid, chroma_profiles, stack_rows)
+    fused_count = fused_res.count
+    # The same stack counted along narrow lines, one at a time. When the lines agree with each
+    # other and not with the averaged count, the sheets do not lie straight across the face and
+    # the lines are right: the count and the marks come from the middle line that gives it.
+    # Only where the LiDAR marks the stack: a narrow line sees little, and with nothing to hold
+    # it to the stack it counts the wall and the floor (5 mirror sheets came out as 34).
+    line_counts: list[int] = []
+    by_lines = None
+    if stack_rows is not None and len(stack_rows) == h:
+        vcols = vote_columns(w, s_x)
+        lines = []
+        for a_, b_ in vcols:
+            ch = None
+            if chroma is not None:
+                ch = [(robust_profile(np.nan_to_num(chroma[0][:, a_:b_])), robust_profile(np.nan_to_num(chroma[1][:, a_:b_])))]
+            lines.append(count_fused([robust_profile(face[:, a_:b_])], pitch, valid, ch, stack_rows))
+        line_counts = [r.count for r, _, _ in lines]
+        vote = line_vote(line_counts)
+        if vote is not None and abs(vote[0] - fused_res.count) >= VOTE_GAP:
+            picks = [i for i, c in enumerate(line_counts) if c == vote[0]]
+            i_best = min(picks, key=lambda i: (abs(i - (len(lines) - 1) / 2), i))
+            fused_res, offsets, fused = lines[i_best]
+            cols = [vcols[i_best]]
+            by_lines = (vote[1], len(lines))
     strips = [fused_res]
     consensus = fused_res.count
     if consensus == 0:
@@ -685,11 +881,33 @@ def analyze_face(face: np.ndarray, s_y: float, s_x: float, material: str = "plyw
     alternatives = []
     for L, sc_, _ in scored[1:3]:
         if sc_ > 0.5 * scored[0][1] and abs(L - pitch) > 0.15 * pitch:
-            alt, _, _ = count_fused(profiles, L, valid, chroma_profiles)
+            alt, _, _ = count_fused(profiles, L, valid, chroma_profiles, stack_rows)
             if alt.count > 0:
                 alternatives.append((L * s_y, alt.count))
+    # A thickness was chosen, but do the edges agree? The search above only looked near it, so a
+    # wrong choice (8 mm left on from the last stack, the sheets 18 mm) still returns a count.
+    # Look over the whole range once: when a thicker catalog sheet scores clearly better, say so
+    # and offer its count. A finer pitch is never offered: the plies of plywood and the two
+    # edges of a glass sheet repeat at a fraction of the sheet, and score well (12 mm plywood
+    # chosen rightly drew "looks like 6 mm").
+    looks_like = None
+    if known_t and scored:
+        wide_lo, wide_hi = spec["t_min"] / s_y, min(spec["t_max"] / s_y, h / 3)
+        if wide_hi > max(2.0, wide_lo):
+            h_w, hi_w, prof_w = h, wide_hi, profiles
+            if pitch_profiles is not profiles and min(wide_hi, h_p / 3) > max(2.0, wide_lo):
+                h_w, hi_w, prof_w = h_p, min(wide_hi, h_p / 3), pitch_profiles
+            p_w, _, scored_w = choose_pitch(prof_w, wide_lo, hi_w, h_w, [c / s_y for c in catalog])
+            snap_w = snap_thickness(p_w * s_y, catalog) if p_w > 0 else None
+            if (p_w > 1.1 * lag_hi and snap_w is not None and snap_w > known_t
+                    and scored_w[0][1] >= MISMATCH_SCORE * scored[0][1]):
+                alt, _, _ = count_fused(profiles, p_w, valid, chroma_profiles, stack_rows)
+                if alt.count > 0:
+                    looks_like = snap_w
+                    alternatives.insert(0, (p_w * s_y, alt.count))
 
     filled = doubtful
+    from_face = fused_res.filled
     cv = float(np.std(lengths) / max(1e-9, np.mean(lengths))) if len(lengths) > 2 else 1.0
     if pitch < MIN_PITCH_PX:
         reasons.append(f"Each sheet is only {pitch:.1f} pixels thick in this picture. Move closer or use the close-up sweep.")
@@ -697,7 +915,12 @@ def analyze_face(face: np.ndarray, s_y: float, s_x: float, material: str = "plyw
         reasons.append(f"{near_miss} slots next to the counted sheets looked almost like sheets. Check both ends.")
     if len(bundle_counts) > 1:
         reasons.append("Bundles: " + " + ".join(str(c) for c in bundle_counts) + f" = {consensus}.")
-    if filled:
+    if by_lines is not None:
+        reasons.append(f"The sheets do not lie straight across this stack, so it was counted along {by_lines[1]} lines. "
+                       f"{by_lines[0]} of them agree on {consensus}.")
+    if from_face:
+        reasons.append(f"{from_face} sheets sit in shadow or out of line and were counted from the LiDAR face. Check them.")
+    elif filled:
         reasons.append(f"{filled} sheets were hard to see and were counted from their neighbours. Check them.")
     if cv > 0.15:
         reasons.append("The sheets are not evenly spaced. Mixed thicknesses or a messy stack?")
@@ -705,7 +928,11 @@ def analyze_face(face: np.ndarray, s_y: float, s_x: float, material: str = "plyw
         reasons.append(f"Measured {pitch_mm:.1f} mm per sheet, not {known_t:g} mm. Check the thickness.")
     if not known_t and snapped is None and catalog:
         reasons.append(f"Measured {pitch_mm:.1f} mm per sheet, which is not one of the usual thicknesses.")
-    for t_alt, n_alt in alternatives:
+    if looks_like is not None:
+        t_alt, n_alt = alternatives[0]
+        reasons.append(f"The edges are {t_alt:.1f} mm apart: this looks like {looks_like:g} mm sheets, not {known_t:g} mm "
+                       f"({n_alt} sheets). Check the thickness.")
+    for t_alt, n_alt in alternatives[(1 if looks_like is not None else 0):]:
         reasons.append(f"Could also be {t_alt:.1f} mm sheets ({n_alt}). Pick the thickness if you know it.")
     # Plywood plies are lines as regular as the sheet seams: with no thickness given the count
     # can be the plies, so it is never "high" (camera benchmark: 15% exact for plywood on auto).
@@ -713,7 +940,7 @@ def analyze_face(face: np.ndarray, s_y: float, s_x: float, material: str = "plyw
     if plies_risk:
         reasons.append("Plywood layers can look like sheets. Choose the thickness to be sure.")
     if (agreement >= 0.9 and periodicity >= 0.15 and cv <= 0.12 and pitch >= MIN_PITCH_PX
-            and not alternatives and not plies_risk):
+            and not alternatives and not plies_risk and by_lines is None and not from_face):
         confidence = "high"
     elif agreement >= 0.7 and pitch >= 0.7 * MIN_PITCH_PX:
         confidence = "medium"
@@ -723,7 +950,9 @@ def analyze_face(face: np.ndarray, s_y: float, s_x: float, material: str = "plyw
                       snapped_mm=snapped, confidence=confidence, reasons=reasons, strips=strips,
                       periodicity=periodicity, agreement=agreement, height_mm=height_mm, sheets=sheets,
                       best_strip=best_strip, strip_cols=cols,
-                      candidates=[(c[0] * s_y, c[1]) for c in scored[:6]], alternatives=alternatives)
+                      candidates=[(c[0] * s_y, c[1]) for c in scored[:6]], alternatives=alternatives,
+                      filled=from_face, looks_like_mm=looks_like, line_counts=line_counts,
+                      by_lines=by_lines is not None, fused_count=fused_count)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -733,18 +962,96 @@ def analyze_face(face: np.ndarray, s_y: float, s_x: float, material: str = "plyw
 class PlaneFit:
     normal: np.ndarray       # unit, pointing toward the camera (n_z < 0)
     d: float                 # n . X + d = 0
-    inliers: float           # fraction of usable points on the plane
+    inliers: float           # share of the usable points on the plane, each weighed by its detail
     rms_mm: float
     from_depth: bool
+    focus: tuple[float, float] | None = None   # middle of the points on the plane, depth pixels
+
+
+def depth_box(depth: np.ndarray, roi_d: tuple[float, float, float, float]) -> tuple[int, int, int, int]:
+    x0, y0, x1, y1 = [int(round(v)) for v in roi_d]
+    return max(0, x0), max(0, y0), min(depth.shape[1], x1), min(depth.shape[0], y1)
+
+
+def box_max(a: np.ndarray, r: int) -> np.ndarray:
+    """Largest value within r cells along both axes."""
+    if r <= 0:
+        return a
+    out = a
+    for axis in (0, 1):
+        src = out
+        out = src.copy()
+        n = src.shape[axis]
+        for k in range(1, r + 1):
+            if k >= n:
+                break
+            lo = [slice(None)] * 2
+            hi = [slice(None)] * 2
+            lo[axis], hi[axis] = slice(0, n - k), slice(k, n)
+            out[tuple(lo)] = np.maximum(out[tuple(lo)], src[tuple(hi)])
+            out[tuple(hi)] = np.maximum(out[tuple(hi)], src[tuple(lo)])
+    return out
+
+
+def detail_weights(gray: np.ndarray, K: np.ndarray, Kd: np.ndarray,
+                   box: tuple[int, int, int, int]) -> np.ndarray | None:
+    """One weight (DETAIL_FLOOR to 1 + DETAIL_FLOOR) per depth pixel of the box: how much fine
+    detail of the photo lies on or near it. Sheet edges are fine detail; a plain wall or floor
+    is not. The plane is fitted where the detail is, so a stack that fills a third of the guide
+    box still wins against the wall that fills the rest."""
+    x0, y0, x1, y1 = box
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        return None
+    h, w = gray.shape
+    xe = np.clip(np.round(K[0, 0] * (np.arange(x0, x1 + 1) - Kd[0, 2]) / Kd[0, 0] + K[0, 2]).astype(int), 0, w - 1)
+    ye = np.clip(np.round(K[1, 1] * (np.arange(y0, y1 + 1) - Kd[1, 2]) / Kd[1, 1] + K[1, 2]).astype(int), 0, h - 1)
+    if xe[-1] - xe[0] < 2 or ye[-1] - ye[0] < 2:
+        return None
+    sub = np.nan_to_num(gray[ye[0]:ye[-1] + 1, xe[0]:xe[-1] + 1].astype(np.float64))
+    g = np.zeros_like(sub)
+    g[:, :-1] += np.abs(sub[:, 1:] - sub[:, :-1])
+    g[:-1, :] += np.abs(sub[1:, :] - sub[:-1, :])
+    cum = np.zeros((g.shape[0] + 1, g.shape[1] + 1))
+    cum[1:, 1:] = g.cumsum(axis=0).cumsum(axis=1)
+    xa, xb = xe[:-1] - xe[0], xe[1:] - xe[0]
+    ya, yb = ye[:-1] - ye[0], ye[1:] - ye[0]
+    tot = cum[yb][:, xb] - cum[ya][:, xb] - cum[yb][:, xa] + cum[ya][:, xa]
+    area = np.outer(yb - ya, xb - xa)
+    e = np.where(area > 0, tot / np.maximum(area, 1), 0.0)
+    e = box_max(e, max(1, int(round(DETAIL_REACH * min(e.shape)))))
+    cap = float(np.percentile(e, DETAIL_CAP_PCT))
+    if cap <= 1e-9:
+        return None
+    return np.minimum(e, cap) / cap + DETAIL_FLOOR
+
+
+class SplitMix64:
+    """The random generator of the Swift core (StackRandom), with numpy's `random(n)` call. The
+    plane fit draws the same points here and in the app, so a photo counts the same in both."""
+    MASK = (1 << 64) - 1
+
+    def __init__(self, seed: int = 7):
+        self.state = (seed + 0x9E3779B97F4A7C15) & self.MASK
+
+    def next(self) -> int:
+        self.state = (self.state + 0x9E3779B97F4A7C15) & self.MASK
+        z = self.state
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & self.MASK
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & self.MASK
+        return z ^ (z >> 31)
+
+    def random(self, n: int) -> np.ndarray:
+        return np.array([(self.next() >> 11) / float(1 << 53) for _ in range(n)])
 
 
 def plane_from_depth(depth: np.ndarray, Kd: np.ndarray, roi_d: tuple[float, float, float, float],
-                     conf: np.ndarray | None = None, rng: np.random.Generator | None = None,
-                     iterations: int = 300) -> PlaneFit:
-    rng = rng or np.random.default_rng(0)
-    x0, y0, x1, y1 = [int(round(v)) for v in roi_d]
-    x0, y0 = max(0, x0), max(0, y0)
-    x1, y1 = min(depth.shape[1], x1), min(depth.shape[0], y1)
+                     conf: np.ndarray | None = None, rng=None,
+                     iterations: int = 300, weights: np.ndarray | None = None) -> PlaneFit:
+    """RANSAC plane through the LiDAR points of the box, refined by PCA. `weights` (one per depth
+    pixel of the box, from detail_weights) decide which points are drawn and how much each one
+    on the plane counts."""
+    rng = rng or SplitMix64(7)
+    x0, y0, x1, y1 = depth_box(depth, roi_d)
     vs, us = np.mgrid[y0:y1, x0:x1]
     z = depth[y0:y1, x0:x1].ravel()
     us = us.ravel() + 0.5
@@ -755,22 +1062,31 @@ def plane_from_depth(depth: np.ndarray, Kd: np.ndarray, roi_d: tuple[float, floa
     if ok.sum() < 30:
         zm = float(np.median(z[np.isfinite(z) & (z > 0)])) if np.any(np.isfinite(z) & (z > 0)) else 1.0
         return PlaneFit(np.array([0, 0, -1.0]), zm, 0.0, 0.0, False)
-    z, us, vs = z[ok], us[ok], vs[ok]
+    wts = np.ones(len(z)) if weights is None or weights.shape != (y1 - y0, x1 - x0) else weights.ravel().astype(np.float64)
+    z, us, vs, wts = z[ok], us[ok], vs[ok], wts[ok]
     pts = np.stack([(us - Kd[0, 2]) / Kd[0, 0] * z, (vs - Kd[1, 2]) / Kd[1, 1] * z, z], axis=1)
-    zmed = float(np.median(z))
+    order = np.argsort(z, kind="stable")
+    cz = np.cumsum(wts[order])
+    zmed = float(z[order][min(len(z) - 1, int(np.searchsorted(cz, 0.5 * cz[-1])))])
     tol = max(0.006, 0.012 * zmed)
-    best_n, best_d, best_in = None, 0.0, -1
+    cdf = np.cumsum(wts)
+    best_n, best_d, best_in = None, 0.0, -1.0
     for _ in range(iterations):
-        a, b, c = pts[rng.choice(len(pts), 3, replace=False)]
+        i, j, k = (min(len(pts) - 1, int(np.searchsorted(cdf, r * cdf[-1], side="right"))) for r in rng.random(3))
+        if i == j or j == k or i == k:
+            continue
+        a, b, c = pts[i], pts[j], pts[k]
         n = np.cross(b - a, c - a)
         ln = np.linalg.norm(n)
         if ln < 1e-9:
             continue
         n /= ln
         d = -float(n @ a)
-        inl = int((np.abs(pts @ n + d) < tol).sum())
+        inl = float(wts[np.abs(pts @ n + d) < tol].sum())
         if inl > best_in:
             best_n, best_d, best_in = n, d, inl
+    if best_n is None:
+        return PlaneFit(np.array([0, 0, -1.0]), zmed, 0.0, 0.0, False)
     for _ in range(2):
         m = np.abs(pts @ best_n + best_d) < tol
         q = pts[m]
@@ -782,8 +1098,12 @@ def plane_from_depth(depth: np.ndarray, Kd: np.ndarray, roi_d: tuple[float, floa
     if best_n[2] > 0:
         best_n, best_d = -best_n, -best_d
     m = np.abs(pts @ best_n + best_d) < tol
+    if not m.any():
+        return PlaneFit(np.array([0, 0, -1.0]), zmed, 0.0, 0.0, False)
     rms = float(np.sqrt(np.mean((pts[m] @ best_n + best_d) ** 2))) * 1000
-    return PlaneFit(best_n, best_d, float(m.mean()), rms, True)
+    wm = wts[m]
+    focus = (float((us[m] * wm).sum() / wm.sum()), float((vs[m] * wm).sum() / wm.sum()))
+    return PlaneFit(best_n, best_d, float(wm.sum() / wts.sum()), rms, True, focus)
 
 
 def projection_profile(sub: np.ndarray, theta: float) -> np.ndarray:
@@ -877,11 +1197,13 @@ def line_energy(sub: np.ndarray, theta: float) -> float:
 
 
 def edge_search_image(gray: np.ndarray, roi: tuple[float, float, float, float],
-                      lag_px: tuple[float, float] | None = None) -> tuple[np.ndarray, float, float]:
+                      lag_px: tuple[float, float] | None = None,
+                      center: tuple[float, float] | None = None) -> tuple[np.ndarray, float, float]:
     """The part of the ROI the direction search looks at, with the pitch range in its pixels:
-    a central crop at full resolution (glass seams are a pixel or two wide and vanish when the
-    image is shrunk), shrunk by block means only when the sheets are thick enough to keep at
-    least five pixels each."""
+    a crop at full resolution (glass seams are a pixel or two wide and vanish when the image is
+    shrunk), shrunk by block means only when the sheets are thick enough to keep at least five
+    pixels each. The crop sits on `center` (the middle of the stack face found by the LiDAR)
+    when given, else on the middle of the ROI, and stays inside the ROI."""
     x0, y0, x1, y1 = [int(round(v)) for v in roi]
     x0, y0 = max(0, x0), max(0, y0)
     x1, y1 = min(gray.shape[1], x1), min(gray.shape[0], y1)
@@ -889,8 +1211,9 @@ def edge_search_image(gray: np.ndarray, roi: tuple[float, float, float, float],
     step = max(1, int(lo // 5))
     side = int(EDGE_SEARCH_PX * step)
     w, h = min(x1 - x0, side), min(y1 - y0, side)
-    xa = int(round((x0 + x1) / 2 - w / 2))
-    ya = int(round((y0 + y1) / 2 - h / 2))
+    cx, cy = ((x0 + x1) / 2, (y0 + y1) / 2) if center is None else center
+    xa = min(max(int(round(cx - w / 2)), x0), x1 - w)
+    ya = min(max(int(round(cy - h / 2)), y0), y1 - h)
     sub = decimate(gray[ya:ya + h, xa:xa + w].astype(np.float64), step)
     if sub.size and np.isnan(sub).any():
         fill = np.nanmean(sub) if np.isfinite(sub).any() else 0.0
@@ -899,12 +1222,13 @@ def edge_search_image(gray: np.ndarray, roi: tuple[float, float, float, float],
 
 
 def edge_direction(gray: np.ndarray, roi: tuple[float, float, float, float],
-                   lag_px: tuple[float, float] | None = None) -> tuple[np.ndarray, float]:
+                   lag_px: tuple[float, float] | None = None,
+                   center: tuple[float, float] | None = None) -> tuple[np.ndarray, float]:
     """Unit 2-D direction (dx, dy) of the sheet edges in the ROI and a 0..1 periodicity score.
     The strongest family of parallel edges in a capped histogram of gradient directions picks
     the rough direction; the exact angle is where the edges, averaged along it, stay sharpest.
     `lag_px` is the expected pitch range in full-resolution pixels when the scale is known."""
-    sub, lo, hi = edge_search_image(gray, roi, lag_px)
+    sub, lo, hi = edge_search_image(gray, roi, lag_px, center)
     if sub.size == 0 or min(sub.shape) < 8:
         return np.array([1.0, 0.0]), 0.0
 
@@ -953,9 +1277,19 @@ class Rectified:
     cr: np.ndarray | None = None
 
 
-def rectify(gray: np.ndarray, K: np.ndarray, plane: PlaneFit, roi: tuple[float, float, float, float],
-            edge_dir: np.ndarray, oversample: float = 1.25, max_rows: int = 6000, max_cols: int = 800,
-            chroma: tuple[np.ndarray, np.ndarray] | None = None) -> Rectified:
+@dataclass
+class FaceFrame:
+    """The stack plane's own axes and the guide box on it."""
+    X0: np.ndarray           # the box centre on the plane (camera frame, metres)
+    u: np.ndarray            # unit vector along the sheet edges
+    v: np.ndarray            # unit vector along the stacking axis
+    box: tuple[float, float, float, float]   # the guide box on the plane: u_min, u_max, v_min, v_max, mm from X0
+    distance_m: float
+    native_mm: float         # size of a photo pixel on the plane at the box centre
+
+
+def face_frame(K: np.ndarray, plane: PlaneFit, roi: tuple[float, float, float, float],
+               edge_dir: np.ndarray) -> FaceFrame:
     x0, y0, x1, y1 = roi
     c = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
     X0 = _ray_plane(K, c, plane)
@@ -979,11 +1313,24 @@ def rectify(gray: np.ndarray, K: np.ndarray, plane: PlaneFit, roi: tuple[float, 
         uv.append(((X - X0) @ u, (X - X0) @ v))
     uv = np.array(uv)
     dist = float(np.linalg.norm(X0))
-    native_mm = dist / K[0, 0] * 1000
-    s_y = native_mm / oversample
-    s_x = native_mm * 2
-    u_min, u_max = uv[:, 0].min() * 1000, uv[:, 0].max() * 1000
-    v_min, v_max = uv[:, 1].min() * 1000, uv[:, 1].max() * 1000
+    box = (float(uv[:, 0].min() * 1000), float(uv[:, 0].max() * 1000),
+           float(uv[:, 1].min() * 1000), float(uv[:, 1].max() * 1000))
+    return FaceFrame(X0=X0, u=u, v=v, box=box, distance_m=dist, native_mm=dist / K[0, 0] * 1000)
+
+
+def rectify(gray: np.ndarray, K: np.ndarray, plane: PlaneFit, roi: tuple[float, float, float, float],
+            edge_dir: np.ndarray, oversample: float = 1.25, max_rows: int = 6000, max_cols: int = 800,
+            chroma: tuple[np.ndarray, np.ndarray] | None = None,
+            v_window: tuple[float, float] | None = None) -> Rectified:
+    """Resample the photo onto the stack plane. The face covers the guide box, or along the
+    stacking axis `v_window` (mm from the box centre on the plane) when given."""
+    fr = face_frame(K, plane, roi, edge_dir)
+    X0, u, v, dist = fr.X0, fr.u, fr.v, fr.distance_m
+    s_y = fr.native_mm / oversample
+    s_x = fr.native_mm * 2
+    u_min, u_max, v_min, v_max = fr.box
+    if v_window is not None:
+        v_min, v_max = v_window
     rows = int((v_max - v_min) / s_y)
     cols = int((u_max - u_min) / s_x)
     if rows > max_rows:
@@ -1021,33 +1368,200 @@ def bilinear(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     return np.where(inside, out, np.nan)
 
 
+def rows_on_stack(origin: np.ndarray, u: np.ndarray, v: np.ndarray, s_y: float, width_mm: float, rows: int,
+                  depth: np.ndarray, Kd: np.ndarray, behind_m: float = BEHIND_M) -> tuple[np.ndarray, np.ndarray]:
+    """For a grid of rows on the stack plane (row r lies (r + 0.5) * s_y mm along v from
+    `origin`, the grid is `width_mm` wide along u): which rows the LiDAR puts on the stack, and
+    how many of the seven probes of each row fall inside the depth map.
+
+    A stack is not a plane. Sheets that sit back up to `behind_m` count as on it. Sheets that stand
+    proud of it (up to FRONT_M) count too, but only as a run of rows with the stack plane or the
+    far background on both sides: the floor in front of a stack is also nearer than its face,
+    and it runs on toward the camera or to the edge of the picture."""
+    us = np.linspace(0.1, 0.9, 7) * width_mm / 1000
+    vs = (np.arange(rows) + 0.5) * s_y / 1000
+    P = origin[None, None, :] + vs[:, None, None] * v[None, None, :] + us[None, :, None] * u[None, None, :]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ud = P[..., 0] / P[..., 2] * Kd[0, 0] + Kd[0, 2]
+        vd = P[..., 1] / P[..., 2] * Kd[1, 1] + Kd[1, 2]
+    H, W = depth.shape
+    front = P[..., 2] > 0.05
+    ud = np.where(front & np.isfinite(ud), ud, -1.0)
+    vd = np.where(front & np.isfinite(vd), vd, -1.0)
+    iu = np.floor(ud).astype(int)
+    iv = np.floor(vd).astype(int)
+    inside = (iu >= 0) & (iu < W) & (iv >= 0) & (iv < H)
+    zd = depth[iv.clip(0, H - 1), iu.clip(0, W - 1)]
+    tol = np.maximum(0.008, 0.015 * P[..., 2])
+    seen = inside & np.isfinite(zd) & (zd > 0)
+    off = np.where(seen, zd - P[..., 2], np.inf)          # > 0: the surface lies behind the plane
+    good = seen & (off > -tol) & (off < np.maximum(tol, behind_m))
+    proud = seen & (off <= -tol) & (off > -FRONT_M)
+    near = seen & (off <= -FRONT_M)
+    n_in = inside.sum(axis=1)
+    ok = (good.sum(axis=1) * 2 >= n_in) & (n_in > 0)
+    is_proud = ~ok & ((good | proud).sum(axis=1) * 2 >= n_in) & (n_in > 0)
+    is_near = ~ok & ~is_proud & ((good | proud | near).sum(axis=1) * 2 >= n_in) & (n_in > 0)
+    r = 0
+    while r < rows:
+        if not is_proud[r]:
+            r += 1
+            continue
+        e = r
+        while e + 1 < rows and is_proud[e + 1]:
+            e += 1
+        # the run joins the stack unless it meets the edge of the grid or rows nearer still
+        if r > 0 and e < rows - 1 and not is_near[r - 1] and not is_near[e + 1]:
+            ok[r:e + 1] = True
+        r = e + 1
+    return ok, n_in
+
+
+@dataclass
+class StackSpan:
+    v0: float                # where the stack starts and ends along the stacking axis,
+    v1: float                # mm from the box centre on the plane
+    far0: float              # the same with sheets that sit back up to BEHIND_FAR_M taken in:
+    far1: float              # the stack's ragged ends lie between the two
+    closed_start: bool       # the LiDAR sees this end of the stack: the face plane stops there
+    closed_end: bool
+    cut_start: bool          # not seen, because the picture ends there
+    cut_end: bool
+
+    @property
+    def beyond_box(self) -> bool:
+        """An end the LiDAR does not see was taken from the box."""
+        return not (self.closed_start and self.closed_end)
+
+    @property
+    def height_lo(self) -> float:
+        return self.v1 - self.v0
+
+    @property
+    def height_hi(self) -> float:
+        return self.far1 - self.far0
+
+
+def _joined_runs(flags: np.ndarray, join: int) -> list[list[int]]:
+    """Runs of true flags as [first, last], runs no more than `join` apart joined."""
+    runs: list[list[int]] = []
+    for a, b in _runs(list(flags)):
+        if runs and a - runs[-1][1] - 1 <= join:
+            runs[-1][1] = b
+        else:
+            runs.append([a, b])
+    return runs
+
+
+def _best_run(flags: np.ndarray, join: int, r0: float, r1: float) -> tuple[int, int] | None:
+    """The joined run of true flags that shares the most rows with [r0, r1)."""
+    best, best_ov = None, 0.0
+    for a, b in _joined_runs(flags, join):
+        ov = min(b + 1, r1) - max(a, r0)
+        if ov > best_ov:
+            best, best_ov = (a, b), ov
+    return best
+
+
+def find_stack(fr: FaceFrame, depth: np.ndarray, Kd: np.ndarray, plane: PlaneFit) -> StackSpan | None:
+    """Where the stack starts and ends along the stacking axis, by the LiDAR. People place the
+    guide box loosely (both first real photos had the lowest sheets under the box), so the box
+    only says which stack is meant: of the runs of rows on the stack plane, the one that shares
+    the most rows with the box, searched up to STACK_REACH box heights beyond the box.
+
+    Each end is the LiDAR's only where the LiDAR sees it: the plane stops there, inside the
+    search and inside the picture. Where the plane runs on (a pallet or another stack flush with
+    this one, a pile taller than the picture) nothing says where this stack stops, and that end
+    is the box's. Both ends are the box's when less than STACK_INSIDE of what is left lies in the
+    box: the face belongs to something bigger. None when the LiDAR sees no stack in the box.
+
+    A real end is ragged and the depth map rounds off a small step, so a seen end is a range:
+    from the rows within BEHIND_M of the plane to those within BEHIND_FAR_M, no more than
+    STACK_RAGGED_MM further out."""
+    if not plane.from_depth or plane.inliers < 0.3:
+        return None
+    u_min, u_max, v_min, v_max = fr.box
+    reach = STACK_REACH * (v_max - v_min)
+    lo = v_min - reach
+    rows = int((v_max - v_min + 2 * reach) / STACK_STEP_MM)
+    if rows < 8 or u_max - u_min <= 0:
+        return None
+    origin = fr.X0 + (u_min / 1000) * fr.u + (lo / 1000) * fr.v
+    ok, n_in = rows_on_stack(origin, fr.u, fr.v, STACK_STEP_MM, u_max - u_min, rows, depth, Kd)
+    join = int(round(STACK_JOIN_MM / STACK_STEP_MM))
+    b0, b1 = (v_min - lo) / STACK_STEP_MM, (v_max - lo) / STACK_STEP_MM
+    run = _best_run(ok, join, b0, b1)
+    if run is None or (run[1] - run[0] + 1) * STACK_STEP_MM < STACK_MIN_MM:
+        return None
+    a, b = run
+    box_a, box_b = int(math.ceil(b0)), int(math.floor(b1)) - 1
+    # An end is seen when the rows just past it are in the picture as fully as the rows in the
+    # box, and off the plane. A row half out of the picture says nothing: the plane may run on.
+    inner = n_in[max(a, box_a):min(b, box_b) + 1]
+    n_full = int(inner.max()) if inner.size else int(n_in[a:b + 1].max())
+    k = max(1, int(round(END_SEEN_MM / STACK_STEP_MM)))
+    closed_start = bool(a - k >= 0 and (n_in[a - k:a] >= n_full).all() and not ok[a - k:a].any())
+    closed_end = bool(b + k <= rows - 1 and (n_in[b + 1:b + 1 + k] >= n_full).all() and not ok[b + 1:b + 1 + k].any())
+    cut_start = bool(not closed_start and (n_in[max(0, a - k):a] < n_full).any())
+    cut_end = bool(not closed_end and (n_in[b + 1:b + 1 + k] < n_full).any())
+    if not closed_start:
+        a = max(a, box_a)
+    if not closed_end:
+        b = min(b, box_b)
+    if b >= a and min(b + 1, b1) - max(a, b0) < STACK_INSIDE * (b + 1 - a):
+        closed_start = closed_end = False
+        a, b = max(a, box_a), min(b, box_b)
+    if (b - a + 1) * STACK_STEP_MM < STACK_MIN_MM:
+        return None
+    fa, fb = a, b
+    if closed_start or closed_end:
+        ok_far, _ = rows_on_stack(origin, fr.u, fr.v, STACK_STEP_MM, u_max - u_min, rows, depth, Kd, BEHIND_FAR_M)
+        far = _best_run(ok_far, join, a, b + 1)
+        ragged = int(round(STACK_RAGGED_MM / STACK_STEP_MM))
+        if far is not None:
+            # The looser end counts only when it is an end too, and near the sure one.
+            if closed_start and a - ragged <= far[0] < a and far[0] > 0 and n_in[far[0] - 1] >= n_full:
+                fa = far[0]
+            if closed_end and b < far[1] <= b + ragged and far[1] < rows - 1 and n_in[far[1] + 1] >= n_full:
+                fb = far[1]
+
+    def mm(r: int) -> float:
+        return lo + r * STACK_STEP_MM
+
+    return StackSpan(v0=mm(a), v1=mm(b + 1), far0=mm(fa), far1=mm(fb + 1),
+                     closed_start=closed_start, closed_end=closed_end,
+                     cut_start=bool(cut_start), cut_end=bool(cut_end))
+
+
+def height_reason(lo_mm: float, hi_mm: float, fit: tuple[int, int], thickness_mm: float, count: int) -> str:
+    tall = f"{lo_mm:.0f}" if round(lo_mm) == round(hi_mm) else f"{lo_mm:.0f} to {hi_mm:.0f}"
+    sheets = f"{fit[0]}" if fit[0] == fit[1] else f"{fit[0]} to {fit[1]}"
+    return (f"By LiDAR the stack is {tall} mm tall. That is {sheets} sheets of {thickness_mm:g} mm, not {count}. "
+            "Check the thickness and the count.")
+
+
+def height_count(lo_mm: float, hi_mm: float, thickness_mm: float) -> tuple[int, int]:
+    """How many sheets of this thickness fit in a stack between lo_mm and hi_mm tall: from the
+    lower height with AIR_MAX air between the sheets to the upper height with none."""
+    lo = int(math.floor(lo_mm / (thickness_mm * (1 + AIR_MAX)) + 0.5))
+    hi = int(math.floor(hi_mm / thickness_mm + 0.5))
+    return max(lo, 1), max(hi, lo, 1)
+
+
 def on_face_rows(rect: Rectified, depth: np.ndarray, Kd: np.ndarray, plane: PlaneFit,
-                 dilate_mm: float = 15.0) -> np.ndarray | None:
-    """Rows of the rectified face that lie on the stack face according to the LiDAR depth: a wall
+                 dilate_mm: float = 15.0, behind_m: float = BEHIND_FAR_M) -> np.ndarray | None:
+    """Rows of the rectified face that lie on the stack according to the LiDAR depth: a wall
     behind the stack, the floor in front of it or an empty shelf above it is off the plane. The
     depth is coarse (about 5 mm per depth pixel at 1 m, smeared at edges), so the mask is widened
     by `dilate_mm` and only rules rows out; the slot model decides the exact ends. None when the
-    depth is unusable here (glass and mirror faces can fool the LiDAR)."""
+    depth is unusable here (glass and mirror faces can fool the LiDAR). See rows_on_stack for
+    what counts as on the stack."""
     if not plane.from_depth or plane.inliers < 0.3:
         return None
     rows, cols = rect.face.shape
     if rows == 0 or cols == 0:
         return None
-    cs = np.linspace(0.1, 0.9, 7) * cols
-    us = (cs + 0.5) * rect.s_x / 1000
-    vs = (np.arange(rows) + 0.5) * rect.s_y / 1000
-    P = rect.origin[None, None, :] + vs[:, None, None] * rect.v[None, None, :] + us[None, :, None] * rect.u[None, None, :]
-    ud = P[..., 0] / P[..., 2] * Kd[0, 0] + Kd[0, 2]
-    vd = P[..., 1] / P[..., 2] * Kd[1, 1] + Kd[1, 2]
-    iu = np.floor(ud).astype(int)
-    iv = np.floor(vd).astype(int)
-    H, W = depth.shape
-    inside = (iu >= 0) & (iu < W) & (iv >= 0) & (iv < H)
-    zd = depth[iv.clip(0, H - 1), iu.clip(0, W - 1)]
-    tol = np.maximum(0.008, 0.015 * P[..., 2])
-    good = inside & np.isfinite(zd) & (zd > 0) & (np.abs(zd - P[..., 2]) < tol)
-    n_in = inside.sum(axis=1)
-    ok = (good.sum(axis=1) * 2 >= n_in) & (n_in > 0)
+    ok, _ = rows_on_stack(rect.origin, rect.u, rect.v, rect.s_y, cols * rect.s_x, rows, depth, Kd, behind_m)
     if ok.mean() < 0.2:
         return None
     d = int(round(dilate_mm / rect.s_y))
@@ -1066,6 +1580,10 @@ class ShotResult:
     rect: Rectified
     plane: PlaneFit
     edge_coherence: float
+    on_face: np.ndarray | None = None      # rows on the stack, widened (never counted outside)
+    stack_rows: np.ndarray | None = None   # rows on the stack, as measured
+    span: StackSpan | None = None          # where the LiDAR found the stack along the stacking axis
+    by_height: tuple[int, int] | None = None   # sheets of the given thickness that fit in the LiDAR height
 
 
 def map_rect(roi: tuple[float, float, float, float], K: np.ndarray, Kd: np.ndarray) -> tuple[float, float, float, float]:
@@ -1085,27 +1603,63 @@ def analyze_shot(gray: np.ndarray, K: np.ndarray, depth: np.ndarray | None, Kd: 
                  edge_dir: np.ndarray | None = None, catalog: list[float] | None = None,
                  pitch_from: str = "none") -> ShotResult:
     if depth is not None and Kd is not None:
-        plane = plane_from_depth(depth, Kd, map_rect(roi, K, Kd), conf)
+        roi_d = map_rect(roi, K, Kd)
+        plane = plane_from_depth(depth, Kd, roi_d, conf,
+                                 weights=detail_weights(gray, K, Kd, depth_box(depth, roi_d)))
     else:
         plane = PlaneFit(np.array([0, 0, -1.0]), 1.0, 0.0, 0.0, False)
+    focus = None
+    if plane.focus is not None:
+        focus = (K[0, 0] * (plane.focus[0] - Kd[0, 2]) / Kd[0, 0] + K[0, 2],
+                 K[1, 1] * (plane.focus[1] - Kd[1, 2]) / Kd[1, 1] + K[1, 2])
     spec = MATERIALS.get(material, MATERIALS["other"])
     c = np.array([(roi[0] + roi[2]) / 2, (roi[1] + roi[3]) / 2])
     dist = float(np.linalg.norm(_ray_plane(K, c, plane)))
     native_mm = dist / K[0, 0] * 1000
     t_lo, t_hi = (0.8 * known_t, 1.1 * known_t) if known_t else (spec["t_min"], spec["t_max"])
     if edge_dir is None:
-        edge_dir, coherence = edge_direction(gray, roi, (0.8 * t_lo / native_mm, 1.25 * t_hi / native_mm))
+        edge_dir, coherence = edge_direction(gray, roi, (0.8 * t_lo / native_mm, 1.25 * t_hi / native_mm), focus)
     else:
         coherence = 0.0
-    rect = rectify(gray, K, plane, roi, edge_dir, chroma=chroma)
+    # The guide box says which stack; the LiDAR says where it starts and ends.
+    span = find_stack(face_frame(K, plane, roi, edge_dir), depth, Kd, plane) if depth is not None and Kd is not None else None
+    # A seen end gets a margin, so the counter sees what the stack ends against. An end taken
+    # from the box gets none: what lies past it on the same plane is not this stack.
+    window = None
+    if span is not None:
+        window = (span.far0 - (STACK_MARGIN_MM if span.closed_start else 0.0),
+                  span.far1 + (STACK_MARGIN_MM if span.closed_end else 0.0))
+    rect = rectify(gray, K, plane, roi, edge_dir, chroma=chroma, v_window=window)
     valid = on_face_rows(rect, depth, Kd, plane) if depth is not None and Kd is not None else None
+    core = on_face_rows(rect, depth, Kd, plane, dilate_mm=0.0, behind_m=BEHIND_M) if valid is not None else None
     pitch_rows = None
-    if pitch_from == "core" and valid is not None:
-        pitch_rows = on_face_rows(rect, depth, Kd, plane, dilate_mm=0.0)
+    if pitch_from == "core":
+        pitch_rows = core
     elif pitch_from == "dilated":
         pitch_rows = valid
     res = analyze_face(rect.face, rect.s_y, rect.s_x, material, known_t, catalog, valid=valid,
-                       chroma=(rect.cb, rect.cr) if rect.cb is not None else None, pitch_rows=pitch_rows)
+                       chroma=(rect.cb, rect.cr) if rect.cb is not None else None, pitch_rows=pitch_rows,
+                       stack_rows=core)
     if not plane.from_depth:
         res.reasons.append("No usable LiDAR depth here, so the thickness is a guess. The count does not need it.")
-    return ShotResult(face=res, rect=rect, plane=plane, edge_coherence=coherence)
+    by_height = None
+    if span is not None:
+        if span.beyond_box:
+            cut = span.cut_start or span.cut_end
+            res.reasons.append("The stack face runs to the edge of the picture, so only the sheets inside the box were counted. "
+                               "If the stack is taller than the box, step back and take it again." if cut
+                               else "The stack face goes on beyond the box. Only the sheets inside the box were counted.")
+            # The LiDAR does not see where the stack stops, so the ends rest on the camera alone.
+            if res.confidence == "high":
+                res.confidence = "medium"
+        else:
+            # The LiDAR height is a second count: it does not depend on seeing the edges.
+            t = known_t or snap_thickness(res.thickness_mm, catalog if catalog is not None else spec["catalog"])
+            if t and res.count > 0:
+                by_height = height_count(span.height_lo, span.height_hi, t)
+                if not (by_height[0] - HEIGHT_SLACK <= res.count <= by_height[1] + HEIGHT_SLACK):
+                    res.reasons.append(height_reason(span.height_lo, span.height_hi, by_height, t, res.count))
+                    if res.confidence == "high":
+                        res.confidence = "medium"
+    return ShotResult(face=res, rect=rect, plane=plane, edge_coherence=coherence, on_face=valid, stack_rows=core,
+                      span=span, by_height=by_height)

@@ -28,6 +28,74 @@ def face(kind, sheets, pitch, width=160, top=60, bottom=60, seed=1):
     img = img + rng.normal(0, 0.012, img.shape)
     return img
 
+# The LiDAR fill, the stack rows per slot and the count along single lines, on fixed inputs.
+# StockSelfTest.counterChecks (Swift) has the same tables: change both together, and take the
+# answers from a run of this file, never by hand.
+# fill_stack: one character per slot in the counted sheets and in the slots on the stack, one per
+# boundary in the clear seams (one more than the slots).
+# (name, counted sheets, clear seams, slots on the stack, result)
+FILLS = [
+    # Sheets counted in the middle of the stack, clear seams at both ends: filled to the ends.
+    ("to the ends", "0000001101000000", "11111011111101111", "0011111111111100", "0011111111111100"),
+    # The same with a beam flush with the face below (no seams): the fill stops before it.
+    ("seamless tail", "0000001101000000", "11111011111101100", "0011111111111110", "0011111111111100"),
+    # The stack plane runs on to the last slot below: no end is in sight there, nothing is added that way.
+    ("runs to the edge", "0000001101000000", "11111011111101100", "0011111111111111", "0011111111000000"),
+    # The count covers 8 of the 10 slots on the stack already: nothing is added.
+    ("covered", "0001111111100000", "11111111111111111", "0011111111110000", "0001111111100000"),
+    # No sheet counted at all: nothing is added.
+    ("nothing counted", "0000000000000000", "11111111111111111", "0011111111111100", "0000000000000000"),
+    # One hidden seam above is crossed; below, the stack ends with the last counted sheet.
+    ("hidden seam", "0000001110000000", "11110111111111111", "0001111110000000", "0001111110000000"),
+    # A spacer between two bundles: on the stack, between sheets, but no seam shows in it.
+    ("spacer", "0011100000111000", "11111100001111111", "0011111111111000", "0011100000111000"),
+    # Sheets in shadow between two bundles: half of their seams show, so they count.
+    ("sheets in shadow", "0011100000111000", "11111101011111111", "0011111111111000", "0011111111111000"),
+]
+# slots_on_stack: 20 rows; the boundaries need rounding (4.5 goes to 4, 12.5 to 12) and clamping.
+# Slot 1 is exactly half on the stack and counts, slot 3 is a quarter on it and does not, the
+# last slot lies below the picture.
+SLOT_BEATS = [-2, 4.5, 8, 12.5, 16, 23, 27]
+SLOT_ROWS = "00001100111110001110"
+SLOTS_ON = "011010"
+# line_vote: lines that agree within one sheet, no majority, a full tie (the smaller count wins),
+# a tie settled by the count more lines give exactly, and no lines at all.
+VOTES = [
+    ([12, 12, 13, 12, 0, 11, 12, 12], (12, 7)),
+    ([10, 10, 14, 18, 22, 26], None),
+    ([10, 10, 11, 11], (10, 4)),
+    ([10, 11, 11], (11, 3)),
+    ([], None),
+]
+# vote_columns: a wide face gives the full number of lines, each 44 columns (half a line is 22.5
+# columns, rounded to 22); a narrow face gets one line per 4 columns. (width, s_x, columns)
+COLUMNS = [
+    (600, 1.0, [(3, 47), (53, 97), (103, 147), (153, 197), (203, 247), (253, 297),
+                (303, 347), (353, 397), (403, 447), (453, 497), (503, 547), (553, 597)]),
+    (11, 9.0, [(0, 4), (6, 10)]),
+]
+
+def bits(s):
+    return np.array([c == "1" for c in s])
+
+def text(a):
+    return "".join("1" if v else "0" for v in a)
+
+def same(what, got, want):
+    print(what, '->', got if got == want else f'{got}, expected {want}')
+    return got == want
+
+def counter_checks():
+    ok = True
+    for name, sheets, seams, on, want in FILLS:
+        ok &= same(f"fill {name}", text(sc.fill_stack(bits(sheets), bits(seams), bits(on))), want)
+    ok &= same("slots on stack", text(sc.slots_on_stack(np.array(SLOT_BEATS, dtype=float), bits(SLOT_ROWS))), SLOTS_ON)
+    for counts, want in VOTES:
+        ok &= same(f"line vote {counts}", sc.line_vote(counts), want)
+    for w, s_x, want in COLUMNS:
+        ok &= same(f"vote columns {w} at {s_x} mm", [(int(a), int(b)) for a, b in sc.vote_columns(w, s_x)], want)
+    return ok
+
 if __name__ == "__main__":
     ok = True
     for kind, n, pitch, known in [("plywood", 24, 14.0, True), ("glass", 30, 9.0, True), ("mirror", 18, 10.0, False), ("plywood", 40, 12.0, False)]:
@@ -42,4 +110,6 @@ if __name__ == "__main__":
     r = sc.analyze_face(f, 5 / 9, 0.5, "glass", valid=valid, pitch_rows=valid)
     print("glass 14 short stack, tall picture ->", r.count, r.confidence, round(r.thickness_mm, 2))
     ok &= r.count == 14 and abs(r.thickness_mm - 5) <= 0.3
+    # The LiDAR fill, the stack rows and the count along single lines (StockSelfTest 6).
+    ok &= counter_checks()
     print('ALL OK' if ok else 'FAIL')
