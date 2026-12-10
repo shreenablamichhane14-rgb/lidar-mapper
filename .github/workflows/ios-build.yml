@@ -85,6 +85,9 @@ jobs:
           test -n "$UDID"
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/shots"
+          # Boot now and wait until it is fully up: right after a cold boot the first test
+          # waited over a minute for one button.
+          xcrun simctl bootstatus "$UDID" -b
 
       - name: UI tests
         working-directory: ios

@@ -38,7 +38,7 @@ final class StockFlowUITests: XCTestCase {
     }
 
     /// Waits for an element and taps it. When it never shows, photographs the screen and fails.
-    private func tap(_ element: XCUIElement, _ what: String, timeout: TimeInterval = 10,
+    private func tap(_ element: XCUIElement, _ what: String, timeout: TimeInterval = 30,
                      file: StaticString = #filePath, line: UInt = #line) {
         guard element.waitForExistence(timeout: timeout) else {
             shot("MISSING-" + what.replacingOccurrences(of: " ", with: "-"))
@@ -48,7 +48,7 @@ final class StockFlowUITests: XCTestCase {
         element.tap()
     }
 
-    private func expect(_ element: XCUIElement, _ what: String, timeout: TimeInterval = 10,
+    private func expect(_ element: XCUIElement, _ what: String, timeout: TimeInterval = 30,
                         file: StaticString = #filePath, line: UInt = #line) {
         if !element.waitForExistence(timeout: timeout) {
             shot("MISSING-" + what.replacingOccurrences(of: " ", with: "-"))
@@ -96,7 +96,7 @@ final class StockFlowUITests: XCTestCase {
     func testTestAStack() throws {
         prefix = "stack"
         shot("home")
-        tap(text(StockCopy.homeButton), "Stock Count on the home screen")
+        tap(text(StockCopy.homeButton), "Stock Count on the home screen", timeout: 120)
         expect(app.navigationBars[StockCopy.title], "Stock Count home")
         shot("stock-home")
 
@@ -185,7 +185,8 @@ final class StockFlowUITests: XCTestCase {
     /// warning, then the sheet-by-sheet check opened from there.
     func testReviewAndCheck() throws {
         prefix = "review"
-        tap(text(StockCopy.homeButton), "Stock Count on the home screen")
+        tap(text(StockCopy.homeButton), "Stock Count on the home screen", timeout: 120)
+        expect(app.navigationBars[StockCopy.title], "Stock Count home")
         tap(button(StockCopy.demoReview), "Demo Review")
         expect(button(StockCopy.checkSheetBySheet), "review screen", timeout: 30)
         shot("review")
@@ -209,7 +210,7 @@ final class StockFlowUITests: XCTestCase {
     func testSelfTests() throws {
         prefix = "diagnostics"
         let diagnostics = app.buttons["Diagnostics"].firstMatch
-        if !diagnostics.waitForExistence(timeout: 5) { app.swipeUp() }
+        if !diagnostics.waitForExistence(timeout: 20) { app.swipeUp() }
         tap(diagnostics, "Diagnostics")
         expect(text("\(StockCopy.selfTestName) self-test passed"), "stock self-test passed", timeout: 180)
         shot("diagnostics")
