@@ -1026,16 +1026,23 @@ class ShotResult:
     edge_coherence: float
 
 
+def map_rect(roi: tuple[float, float, float, float], K: np.ndarray, Kd: np.ndarray) -> tuple[float, float, float, float]:
+    """The same rectangle in the depth map: through the camera rays, so a cropped image (its
+    principal point shifted) still lands on the right depth pixels."""
+    def to_depth(x: float, y: float) -> tuple[float, float]:
+        rx, ry = (x - K[0, 2]) / K[0, 0], (y - K[1, 2]) / K[1, 1]
+        return Kd[0, 0] * rx + Kd[0, 2], Kd[1, 1] * ry + Kd[1, 2]
+    a, b = to_depth(roi[0], roi[1]), to_depth(roi[2], roi[3])
+    return min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])
+
+
 def analyze_shot(gray: np.ndarray, K: np.ndarray, depth: np.ndarray | None, Kd: np.ndarray | None,
                  roi: tuple[float, float, float, float], material: str = "plywood",
                  known_t: float | None = None, conf: np.ndarray | None = None,
                  chroma: tuple[np.ndarray, np.ndarray] | None = None,
                  edge_dir: np.ndarray | None = None) -> ShotResult:
     if depth is not None and Kd is not None:
-        sx = Kd[0, 0] / K[0, 0]
-        sy = Kd[1, 1] / K[1, 1]
-        roi_d = (roi[0] * sx, roi[1] * sy, roi[2] * sx, roi[3] * sy)
-        plane = plane_from_depth(depth, Kd, roi_d, conf)
+        plane = plane_from_depth(depth, Kd, map_rect(roi, K, Kd), conf)
     else:
         plane = PlaneFit(np.array([0, 0, -1.0]), 1.0, 0.0, 0.0, False)
     spec = MATERIALS.get(material, MATERIALS["other"])
