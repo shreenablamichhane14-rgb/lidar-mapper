@@ -35,11 +35,26 @@ NOTE_RE = re.compile(r"^(?P<file>/[^:]+\.swift):(?P<line>\d+):(?P<col>\d+): note
 OTHER_ERROR_RE = re.compile(r"error: (?P<msg>.*)$")
 
 
-def gh(*args: str, check: bool = True) -> str:
-    res = subprocess.run(["gh", *args], capture_output=True, text=True, cwd=ROOT)
-    if check and res.returncode != 0:
-        sys.exit(f"gh {' '.join(args)} failed: {res.stderr.strip()[-500:]}")
-    return res.stdout
+TRANSIENT_RE = re.compile(r"HTTP 5\d\d|HTTP 429|timeout|timed out|connection|EOF|TLS|temporar|dial tcp|no such host", re.I)
+
+
+def gh(*args: str, check: bool = True, tries: int = 6) -> str:
+    """Runs gh. GitHub's API answers 502 or 503 now and then, and a network drops for a moment:
+    such a failure is tried again (5, 10, 20, 40, 60 s apart) before it ends the watch. On
+    2026-12-10 one 503 ended a watch while the run it watched went on."""
+    pause = 5.0
+    for attempt in range(tries):
+        res = subprocess.run(["gh", *args], capture_output=True, text=True, cwd=ROOT)
+        if res.returncode == 0 or not check:
+            return res.stdout
+        err = res.stderr.strip()
+        if attempt + 1 < tries and TRANSIENT_RE.search(err):
+            print(f"gh {' '.join(args[:2])}: {err.splitlines()[0][:100] if err else 'no answer'} (again in {pause:.0f} s)", flush=True)
+            time.sleep(pause)
+            pause = min(60.0, pause * 2)
+            continue
+        sys.exit(f"gh {' '.join(args)} failed: {err[-500:]}")
+    return ""
 
 
 def head_sha() -> str:
