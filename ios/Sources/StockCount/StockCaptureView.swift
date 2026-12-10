@@ -16,6 +16,7 @@ struct StockReviewModel: Identifiable {
     var method: String
     var photoData: Data?
     var geometry: [String: Double] = [:]
+    var depth: DepthImage? = nil
 }
 
 /// Runs the counter on a photo (off the main thread).
@@ -40,13 +41,28 @@ enum StockPhotoAnalysis {
         let c = shot.count
         LogStore.shared.write("photo count: \(c.count) \(c.bundleCounts) \(c.confidence.rawValue), pitch \(String(format: "%.2f", c.thicknessMM)) mm, snapped \(c.snappedMM ?? -1), face \(shot.rect.face.width)x\(shot.rect.face.height), sY \(String(format: "%.3f", shot.rect.sY)), dist \(String(format: "%.2f", shot.rect.distanceM)) m, tilt \(String(format: "%.0f", shot.rect.tiltDeg)), plane \(shot.plane.fromDepth) inliers \(String(format: "%.2f", shot.plane.inliers)) rms \(String(format: "%.1f", shot.plane.rmsMM)) mm, edge score \(String(format: "%.2f", shot.edgeScore)), on-face \(shot.onFace.map { "\($0.filter { $0 }.count)/\($0.count)" } ?? "none"), \(Int(ms)) ms", category: "stock")
         let thumb = UIImage(cgImage: photo.image, scale: 1, orientation: .right)
+        // Everything needed to replay this shot on a computer from photo.heic (which carries the
+        // depth map): the guide box, the camera and depth intrinsics, the image sizes.
+        var geometry: [String: Double] = ["distance_m": shot.rect.distanceM, "tilt_deg": shot.rect.tiltDeg,
+                                          "plane_inliers": shot.plane.inliers, "plane_rms_mm": shot.plane.rmsMM,
+                                          "edge_score": shot.edgeScore, "s_y_mm": shot.rect.sY, "s_x_mm": shot.rect.sX,
+                                          "analysis_ms": ms,
+                                          "roi_x0": Double(roi.minX), "roi_y0": Double(roi.minY), "roi_x1": Double(roi.maxX), "roi_y1": Double(roi.maxY),
+                                          "image_w": Double(W), "image_h": Double(H),
+                                          "fx": photo.intrinsics.fx, "fy": photo.intrinsics.fy, "cx": photo.intrinsics.cx, "cy": photo.intrinsics.cy]
+        if let kd = photo.depthIntrinsics {
+            geometry["depth_fx"] = kd.fx
+            geometry["depth_fy"] = kd.fy
+            geometry["depth_cx"] = kd.cx
+            geometry["depth_cy"] = kd.cy
+        }
+        if let d = photo.depth {
+            geometry["depth_w"] = Double(d.width)
+            geometry["depth_h"] = Double(d.height)
+        }
         return StockReviewModel(count: c, face: shot.rect.face, cb: shot.rect.cb, cr: shot.rect.cr, onFace: shot.onFace,
                                 photo: thumb, material: material, knownThickness: knownThickness, method: "photo",
-                                photoData: photo.fileData,
-                                geometry: ["distance_m": shot.rect.distanceM, "tilt_deg": shot.rect.tiltDeg,
-                                           "plane_inliers": shot.plane.inliers, "plane_rms_mm": shot.plane.rmsMM,
-                                           "edge_score": shot.edgeScore, "s_y_mm": shot.rect.sY, "s_x_mm": shot.rect.sX,
-                                           "analysis_ms": ms])
+                                photoData: photo.fileData, geometry: geometry, depth: photo.depth)
     }
 }
 

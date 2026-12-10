@@ -111,4 +111,21 @@ struct StockEvidence {
     var photoHEIC: Data?
     var facePNG: Data?
     var resultJSON: Data?
+    /// The LiDAR depth map as the counter saw it (see `depthFile`).
+    var depthBin: Data? = nil
+
+    /// depth.bin: width and height (Int32, little-endian), then width x height Float32 depths
+    /// in metres, then width x height UInt8 confidences (0 low, 1 medium, 2 high) when known.
+    static func depthFile(_ d: DepthImage) -> Data {
+        var out = Data(capacity: 8 + d.depth.count * 5)
+        var w = Int32(d.width).littleEndian, h = Int32(d.height).littleEndian
+        withUnsafeBytes(of: &w) { out.append(contentsOf: $0) }
+        withUnsafeBytes(of: &h) { out.append(contentsOf: $0) }
+        for v in d.depth {
+            var bits = v.bitPattern.littleEndian
+            withUnsafeBytes(of: &bits) { out.append(contentsOf: $0) }
+        }
+        if let c = d.confidence { out.append(contentsOf: c) }
+        return out
+    }
 }

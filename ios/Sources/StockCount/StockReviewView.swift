@@ -292,7 +292,8 @@ struct StockReviewView: View {
         let result = StockResultFile(count: count, geometry: model.geometry, manualOffset: offset,
                                      knownThickness: usedThickness, method: model.method)
         let face = StockImageIO.uiImage(luma: model.face, cb: model.cb, cr: model.cr, maxSide: 3000)?.pngData()
-        store.add(item, evidence: StockEvidence(photoHEIC: model.photoData, facePNG: face, resultJSON: try? encoder.encode(result)))
+        store.add(item, evidence: StockEvidence(photoHEIC: model.photoData, facePNG: face, resultJSON: try? encoder.encode(result),
+                                                depthBin: model.depth.map(StockEvidence.depthFile)))
         store.settings.lastSize[model.material.rawValue] = size
         Haptics.success()
         onDone(true)

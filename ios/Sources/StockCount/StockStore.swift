@@ -72,6 +72,7 @@ final class StockStore: ObservableObject {
                 if let d = evidence.photoHEIC { try d.write(to: dir.appendingPathComponent("photo.heic"), options: .atomic) }
                 if let d = evidence.facePNG { try d.write(to: dir.appendingPathComponent("face.png"), options: .atomic) }
                 if let d = evidence.resultJSON { try d.write(to: dir.appendingPathComponent("result.json"), options: .atomic) }
+                if let d = evidence.depthBin { try d.write(to: dir.appendingPathComponent("depth.bin"), options: .atomic) }
                 item.evidence = String(name)
             } catch {
                 LogStore.shared.write("evidence save failed: \(error.localizedDescription)", category: "stock")
