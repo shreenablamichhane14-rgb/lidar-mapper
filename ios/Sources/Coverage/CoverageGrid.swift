@@ -93,8 +93,9 @@ struct CoverageGrid {
     static let frustumMarginFraction: Float = 1.0 / 120.0
     /// Minimum camera-space depth in meters before dividing for projection.
     static let minProjectionDepth: Float = 0.05
-    /// Faces whose equal-area disk radius exceeds this also mark neighboring voxels in their plane.
-    static let largeFaceRadius: Float = 0.075
+    /// Faces whose equal-area disk radius exceeds this fraction of the voxel edge also mark
+    /// neighboring voxels in their plane (0.075 m at the default 0.1 m voxel).
+    static let largeFaceRadiusFraction: Float = 0.75
     /// Maximum extra points marked for one large face.
     static let maxLargeFacePoints = 25
 
@@ -227,7 +228,7 @@ struct CoverageGrid {
             recordHit(hit, at: key(for: face.centroid), in: &hits)
             if face.area.isFinite && face.area > 0 {
                 let radius = (face.area / Float.pi).squareRoot()
-                if radius > CoverageGrid.largeFaceRadius {
+                if radius > CoverageGrid.largeFaceRadiusFraction * voxelSize {
                     recordLargeFace(face, radius: radius, hit: hit, in: &hits)
                 }
             }
