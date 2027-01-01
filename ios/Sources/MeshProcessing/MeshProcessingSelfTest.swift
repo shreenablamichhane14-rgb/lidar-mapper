@@ -105,6 +105,7 @@ enum MeshProcessingSelfTest {
             var midpoints: [UInt64: UInt32] = [:]
             var next: [UInt32] = []
             next.reserveCapacity(indices.count * 4)
+            /// Index of the unit-sphere midpoint of edge (a, b), created once per edge.
             func midpoint(_ a: UInt32, _ b: UInt32) -> UInt32 {
                 let key = MeshTopology.edgeKey(a, b)
                 if let known = midpoints[key] { return known }
@@ -356,6 +357,7 @@ enum MeshProcessingSelfTest {
         r.check("smooth.volume", v0 > 0 && abs(v1 / v0 - 1) < 0.02, "from \(v0) to \(v1)")
         r.check("smooth.topology", smooth.mesh.indices == noisy.mesh.indices && smooth.mesh.positions.count == noisy.mesh.positions.count, "")
         r.check("smooth.attributes", smooth.faceClass == noisy.faceClass && smooth.vertexColor == noisy.vertexColor && smooth.isConsistent, "")
+        /// Variance of the distances of `points` from the origin.
         func spread(_ points: [SIMD3<Float>]) -> Float {
             let radii = points.map { simd_length($0) }
             let mean = radii.reduce(0, +) / Float(radii.count)
@@ -387,6 +389,7 @@ enum MeshProcessingSelfTest {
         let plate = attributed(patch(.zero, SIMD3<Float>(0, 0, 1), SIMD3<Float>(1, 0, 0), 10, 10), 2)
         let snapshot = plate
         let region = CropRegion.box(AABB3(min: SIMD3<Float>(-1, -1, -1), max: SIMD3<Float>(0.55, 1, 1)))
+        /// Number of plate faces inside `region` by `test`.
         func inside(_ region: CropRegion, _ test: MeshCrop.FaceTest) -> Int {
             MeshCrop.insideMask(plate.mesh, region: region, test: test).filter { $0 }.count
         }
