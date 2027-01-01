@@ -54,7 +54,8 @@ import simd
 // MEANING OF `accuracy`: about one standard deviation, i.e. the typical error (roughly 68
 // percent of measurements land within it). Example matching SPEC.txt: an 18 ft 7 in (5.66 m)
 // wall with both endpoints snapped to RoomPlan surfaces from 2 m away, 9 observations, high
-// confidence and clean tracking gives about 0.0126 m, shown as "Estimated accuracy +/-0.5 in".
+// confidence and clean tracking computes about 0.0119 m, raised to the RoomPlan floor of
+// 0.0125 m, shown as "Estimated accuracy +/-0.5 in".
 //
 // LOW CONFIDENCE RULE ("Low confidence - rescan this section" in SPEC.txt), true when ANY of:
 //   1. accuracy > max(0.05 m, 3 percent of the length)   (0.05 m for a single point)
