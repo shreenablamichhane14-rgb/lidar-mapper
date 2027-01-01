@@ -19,6 +19,7 @@ extension TriangleMesh {
         let cellSize = Swift.max(tolerance, TriangleMesh.minimumWeldTolerance)
         let toleranceSquared = cellSize * cellSize
         let limit = Float(Int32.max / 2)
+        /// Grid cell holding `p` (clamped so the integer conversion cannot trap).
         func cell(_ p: SIMD3<Float>) -> WeldCell {
             let q = simd_clamp((p / cellSize).rounded(.down), SIMD3<Float>(repeating: -limit), SIMD3<Float>(repeating: limit))
             return WeldCell(x: Int32(q.x), y: Int32(q.y), z: Int32(q.z))

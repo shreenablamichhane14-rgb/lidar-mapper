@@ -54,15 +54,15 @@ struct MeshWithAttributes: Equatable {
         let vertexCount = mesh.positions.count
         var remap = [Int32](repeating: -1, count: vertexCount)
         var positions: [SIMD3<Float>] = []
-        var colors: [SIMD4<UInt8>]? = vertexColor.map { _ in [] }
+        var colors: [SIMD4<UInt8>]? = vertexColor == nil ? nil : []
         var indices: [UInt32] = []
-        var classes: [UInt8]? = faceClass.map { _ in [] }
-        var inferred: [Bool]? = isInferred.map { _ in [] }
+        var classes: [UInt8]? = faceClass == nil ? nil : []
+        var inferred: [Bool]? = isInferred == nil ? nil : []
         indices.reserveCapacity(mesh.indices.count)
         for t in 0..<faces where t < keep.count && keep[t] {
-            let corners = [Int(mesh.indices[3 * t]), Int(mesh.indices[3 * t + 1]), Int(mesh.indices[3 * t + 2])]
-            guard corners.allSatisfy({ $0 < vertexCount }) else { continue }
-            for v in corners {
+            let c0 = Int(mesh.indices[3 * t]), c1 = Int(mesh.indices[3 * t + 1]), c2 = Int(mesh.indices[3 * t + 2])
+            guard c0 < vertexCount, c1 < vertexCount, c2 < vertexCount else { continue }
+            for v in [c0, c1, c2] {
                 if remap[v] < 0 {
                     remap[v] = Int32(positions.count)
                     positions.append(mesh.positions[v])
@@ -82,6 +82,8 @@ struct MeshWithAttributes: Equatable {
     /// side is filled with defaults (unclassified, white, not inferred) for the other.
     func appending(_ other: MeshWithAttributes) -> MeshWithAttributes {
         let merged = mesh.merged(with: other.mesh)
+        /// `a` followed by `b`, a missing side filled with `count` copies of `fill`; nil
+        /// when both are missing.
         func join<T>(_ a: [T]?, _ aCount: Int, _ b: [T]?, _ bCount: Int, _ fill: T) -> [T]? {
             if a == nil && b == nil { return nil }
             return (a ?? [T](repeating: fill, count: aCount)) + (b ?? [T](repeating: fill, count: bCount))
@@ -99,7 +101,7 @@ struct MeshWithAttributes: Equatable {
 enum MeshTopology {
     /// Key for an undirected edge: (smaller index, larger index) packed into 64 bits.
     static func edgeKey(_ i: UInt32, _ j: UInt32) -> UInt64 {
-        let lo = min(i, j), hi = max(i, j)
+        let lo = Swift.min(i, j), hi = Swift.max(i, j)
         return UInt64(lo) << 32 | UInt64(hi)
     }
 
@@ -180,7 +182,9 @@ struct EdgeTable {
 
 /// Disjoint-set forest with path halving and union by size, over `0 ..< count`.
 struct UnionFind {
+    /// Parent link per element; a root links to itself.
     private var parent: [Int32]
+    /// Set size per root (meaningless for non-roots).
     private var size: [Int32]
 
     /// `count` singleton sets.
