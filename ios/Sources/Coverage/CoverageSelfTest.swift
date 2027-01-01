@@ -158,10 +158,10 @@ enum CoverageSelfTest {
         var excellent = CoverageGrid()
         excellent.integrate(observation: CSTF.observation(camera, confidence: 1), faces: faces)
         c.check("face.oneExcellent.green", excellent.state(ofFace: 0) == .green)
-        var weak = CoverageGrid()
-        for _ in 0..<5 { weak.integrate(observation: CSTF.observation(camera, confidence: 0), faces: faces) }
-        c.check("face.weakForever.yellow", weak.state(ofFace: 0) == .yellow
-                && weak.faceStats(0)?.goodObservationCount == 0 && weak.faceStats(0)?.observationCount == 5)
+        var weakGrid = CoverageGrid()
+        for _ in 0..<5 { weakGrid.integrate(observation: CSTF.observation(camera, confidence: 0), faces: faces) }
+        c.check("face.weakForever.yellow", weakGrid.state(ofFace: 0) == .yellow
+                && weakGrid.faceStats(0)?.goodObservationCount == 0 && weakGrid.faceStats(0)?.observationCount == 5)
     }
 
     // MARK: - Box room
@@ -281,17 +281,17 @@ enum CoverageSelfTest {
     private static func checkScanQuality(_ c: inout CoverageSelfTestChecker, room: CoverageRoomBoundary, grid: CoverageGrid,
                                          mesh: CSTF.Mesh) {
         let q = ScanQuality.evaluate(grid: grid, faces: mesh.faces, room: room)
-        c.between("quality.walls", q.walls, 50, 55)
-        c.between("quality.floor", q.floor, 57, 66)
-        c.between("quality.ceiling", q.ceiling, 14, 25)
-        c.between("quality.geometry", q.geometry, 44, 50)
-        c.check("quality.geometryBetween", q.ceiling < q.geometry && q.geometry < q.floor)
-        c.between("quality.textures", q.textures, 35, 40)
-        c.check("quality.missingAreas", q.missingAreas.count == 4)
+        c.between("scanQuality.walls", q.walls, 50, 55)
+        c.between("scanQuality.floor", q.floor, 57, 66)
+        c.between("scanQuality.ceiling", q.ceiling, 14, 25)
+        c.between("scanQuality.geometry", q.geometry, 44, 50)
+        c.check("scanQuality.geometryBetween", q.ceiling < q.geometry && q.geometry < q.floor)
+        c.between("scanQuality.textures", q.textures, 35, 40)
+        c.check("scanQuality.missingAreas", q.missingAreas.count == 4)
         let free = ScanQuality.evaluate(grid: grid, faces: mesh.faces, room: nil)
-        c.check("quality.noRoom.noMissing", free.missingAreas.isEmpty)
-        c.check("quality.noRoom.wallsPartial", free.walls > 0 && free.walls < 100, "got \(free.walls)")
-        c.near("quality.noRoom.textures", free.textures, q.textures, 1e-3)
+        c.check("scanQuality.noRoom.noMissing", free.missingAreas.isEmpty)
+        c.check("scanQuality.noRoom.wallsPartial", free.walls > 0 && free.walls < 100, "got \(free.walls)")
+        c.near("scanQuality.noRoom.textures", free.textures, q.textures, 1e-3)
     }
 
     /// Per-state face counts of one element.
