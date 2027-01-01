@@ -1,0 +1,8 @@
+Cloud environment probe
+Timestamp: 2027-01-01T05:08:09Z
+OS: Ubuntu 24.04.5 LTS (kernel 6.18.44-fc-v5796), x86_64
+CPU: 4 cores, RAM: 15 GB, Disk free: 60G of 252G
+Tools: git 2.43.0, gh 2.89.0, node v22.24.0, npm 10.9.9, python3 3.13.18, pip 24.0, curl 8.5.0, jq 1.7.1, zip/unzip present, apt-get present, sudo present
+Swift: not installed. download.swift.org is blocked by the sandbox network proxy (403); www.swift.org itself is reachable. Toolchain install not possible in this sandbox.
+swiftc -parse: not tested (no swift toolchain available)
+Network: api.github.com reachable via gh CLI; Apple Developer docs JSON reachable; pypi.org reachable; download.swift.org blocked.
