@@ -337,8 +337,12 @@ struct GuidanceEngine {
             let rb = simd_dot(b, cb)
             // Solve a . p = ra, b . p = rb (Cramer's rule) for the corner point p.
             let corner = SIMD2<Float>((ra * b.y - a.y * rb) / det, (a.x * rb - b.x * ra) / det)
-            let reachA = max(0, simd_length(ca - corner) - 0.5 * max(area.area, 0).squareRoot())
-            let reachB = max(0, simd_length(cb - corner) - 0.5 * max(other.area, 0).squareRoot())
+            let halfA: Float = 0.5 * Swift.max(area.area, 0).squareRoot()
+            let halfB: Float = 0.5 * Swift.max(other.area, 0).squareRoot()
+            let distA: Float = simd_length(ca - corner)
+            let distB: Float = simd_length(cb - corner)
+            let reachA: Float = Swift.max(0, distA - halfA)
+            let reachB: Float = Swift.max(0, distB - halfB)
             if reachA <= cornerRadius && reachB <= cornerRadius { return true }
         }
         return false
