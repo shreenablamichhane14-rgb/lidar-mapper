@@ -1,6 +1,8 @@
 # Mapper On-Device Test Plan
 
-Version 1, 2026-09-28. Source of truth for scope: `docs/SPEC.txt`.
+Version 2, 2027-01-01 (version 1 was 2026-09-28). Source of truth for scope: `docs/SPEC.txt`.
+
+Version 2 adds: a build status map (0.3), the log lines builds 4 to 8 really write (0.6), turntable and object polish tests (OBJ-10 to OBJ-16), room save recovery (PROJ-10), the quick scan export check (EXP-11) and a smoke list for the current quick scan builds (5.1).
 
 This plan is for testing Mapper on the real phone as builds arrive. It is written for someone who is not a professional tester. Every test says what to tap, how to move, what you should see, and how to decide pass or fail.
 
@@ -28,7 +30,32 @@ This plan is for testing Mapper on the real phone as builds arrive. It is writte
 
 ### 0.3 Features not built yet
 
-Build 1 only has the capability probe screen. Most tests below are for later builds. When a feature is missing, mark the test **N/A (not built)**. Do not mark it as a failure.
+Most tests below describe the full product in the spec. Builds arrive in steps. When a feature is missing, mark the test **N/A (not built)**. Do not mark it as a failure.
+
+Build status on 2026-09-28 (latest build 8):
+
+| Build | What it added | Tests you can run now |
+|---|---|---|
+| 1 | Capability probe screen (now under Diagnostics) | Smoke list Build 1 variant |
+| 2, 3 | Units, geometry and export self-tests (they run when you open Diagnostics) | Open Diagnostics, check every suite shows pass, then check the log |
+| 4 | Quick scan: RoomPlan room scan, 3D view, floor plan, room numbers, PDF, DXF, SVG and USDZ export, saved projects | ROOM-01, ROOM-02, MEAS wall and ceiling checks, PLAN-01, PLAN-02, PROJ-01, PROJ-07, PROJ-09, EXP-01, EXP-05, EXP-07, EXP-11, accuracy protocol (walls, ceiling, doors) |
+| 5 | Object scan by walking around (Apple Object Capture guide), on-device model building, size, USDZ, OBJ and STL | OBJ-01, OBJ-02, OBJ-04 to OBJ-06, OBJ-09 |
+| 6 | Object polish: keeps the main object only, gravity-aligned size, cleaned USDZ, GLB, STL and a textured OBJ zip | OBJ-15, OBJ-16, EXP-02, EXP-04 |
+| 7 | Turntable object scan: phone on a stand, you turn the object, automatic rhythm detection, locked exposure, photos with LiDAR depth | OBJ-10 to OBJ-13 |
+| 8 | Turntable photos masked per photo (background removed), safer room save with logging, cancel logging | OBJ-14, PROJ-10 |
+
+Not built yet as of build 8: house mode, live coverage overlay, scan quality screen, object recognition beyond what RoomPlan lists, furniture removal, tap-to-measure, floor plan editing, 3D editing, rename, duplicate, archive, backup. Skip those tests as N/A.
+
+How the current screens map to the names in this plan:
+
+| Name in this plan | What you tap in builds 4 to 8 |
+|---|---|
+| NEW SCAN > ROOM | Home screen: "Scan a room" |
+| NEW SCAN > OBJECT | Home screen: "Scan an object (walk around it)" |
+| Turntable object scan | Home screen: "Scan an object (phone on a stand, turn the object)" |
+| Capability probe | Home screen: "Diagnostics" |
+| Projects list | The list on the home screen below the scan buttons |
+| Result views | Tap a saved scan: "View 3D model", Floor plan, Room, Walls, Doors and windows, Detected objects, Export |
 
 ### 0.4 Severity scale
 
@@ -54,6 +81,26 @@ Every log line looks like this:
 The part in square brackets is the category. Build 1 writes these categories: `app` (launch, active, background, capabilities), `session` (a block starting with `===== session start =====` that lists app version, iOS and model) and `debug` (Wi-Fi log server).
 
 Later builds are expected to add categories such as `scan`, `tracking`, `roomplan`, `mesh`, `texture`, `quality`, `measure`, `plan`, `edit`, `project`, `export`, `thermal` and `memory`. The exact names may differ. In this plan, "look for" means search the log for a line in that area with those words. If a test says "look for a tracking state change" and you cannot find anything like it, write that down. Missing log lines are a bug too (S3), because they make other bugs hard to fix.
+
+Lines that builds 4 to 8 really write (search for the words in quotes):
+
+| Category | Lines | Meaning |
+|---|---|---|
+| `scan` | "room scan started", "room scan stopped", "room scan cancelled by user (result ready: ...)" | Room scan start, stop and cancel |
+| `scan` | "room processed: walls N, doors N, windows N, objects N" | RoomPlan finished. Compare the counts with the real room. |
+| `scan` | "room scan data error", "room processing error" | A failure. Always report. |
+| `project` | "room save tapped", "saved project ...: walls N, area N" | Room saved. Area -1 means no floor area was computed. |
+| `project` | "room save FAILED", "USDZ export failed", "floor plan export failed" | A failure. Always report. |
+| `project` | "saved object ...: size ..." | Object saved, with width, height, depth in meters |
+| `object` | "object capture started, max images N", "object capture completed with N shots", "object capture cancelled by user after N shots" | Walk-around object scan |
+| `object` | "object capture failed", "photogrammetry error", "photogrammetry failed" | A failure. Always report. |
+| `object` | "polish: kept A of B triangles, size W x H x D m, files ..." | Object cleanup. If A is much less than half of B, the object may have been cut. |
+| `object` | "polish: ... failed", "polish: could not read", "polish: OBJ zip failed" | A failure in cleanup or export |
+| `turntable` | "turntable camera started, lidar true/false, depth true/false" | On the iPhone 13 Pro Max both should be true |
+| `turntable` | "turntable rhythm: ..." | Which turning style the app detected (stop and go, or continuous) |
+| `turntable` | "turntable finished with N photos in N passes", "turntable reconstruction: N photos, masking each with Vision" | End of capture and start of model building |
+| `turntable` | "turntable sample ...: no subject found, skipped", "image unreadable" | A photo was dropped. A few are fine. More than 20 percent is a bug (S3). |
+| `turntable` | "turntable photo failed", "turntable photo save failed", "turntable reconstruction failed" | A failure. Always report. |
 
 General things to always check in the log after a test:
 
@@ -577,6 +624,94 @@ Timing words: "slowly" means about one step per second, and turning the phone ab
 - **Expected**: An isolated object. No walls, no floor plan, no room.
 - **Pass if**: No walls or room dimensions appear. Width, height, depth of the table within 2 cm.
 - **Log**: mode = object.
+- **Sev**: S2
+
+#### OBJ-10 Turntable scan, stop and go
+- **Env**: ITEM-VASE (or any object up to about 30 cm) on a plain table
+- **Pre**: A stack of books or a phone stand so the phone stays still. A sheet of plain paper under the object. Good, even light. Tape values of height and width written down.
+- **Steps**:
+  1. Tap "Scan an object (phone on a stand, turn the object)".
+  2. Put the phone on the stand, 30 to 60 cm from the object, with the object in the middle of the screen. Do not touch the phone again until the pass is done.
+  3. Tap Start.
+  4. Turn the object about 15 degrees by hand, then let go and wait 1 second. Repeat until it has turned one full circle (about 24 stops, about 1 minute).
+  5. When "Pass 1 done" shows, tap "Finish and build the model".
+  6. Wait for "Building your 3D model" to reach 100 percent. Time it.
+- **Expected**: The screen shows "Turn a little, then hold still. A click means a photo was taken." You hear a click at each stop. The photo counter goes up only when you hold still.
+- **Pass if**: The rhythm message says stop and go within the first 5 stops. One click per stop, no photos while your hand is in the picture for more than about 1 in 10 shots. A model is built. Your hand and the background are not in the model. Height within 1 cm or 3 percent of the tape.
+- **Log**: "turntable camera started, lidar true, depth true", "turntable rhythm: stopAndGo" (or similar), "turntable finished with N photos in 1 passes", model build time, "saved object ... size".
+- **Sev**: S1 if no model is built. S2 if the size is wrong or the background is in the model. S3 for wrong rhythm detection.
+
+#### OBJ-11 Turntable scan, continuous turning
+- **Env**: Same as OBJ-10. A lazy Susan, a rotating cake stand or a motorized turntable.
+- **Pre**: OBJ-10 passed.
+- **Steps**:
+  1. Start a new turntable scan with the object on the rotating stand.
+  2. Tap Start. Turn the stand slowly and steadily: one full circle in about 40 to 60 seconds.
+  3. After one circle, tap "Finish and build the model".
+- **Expected**: The message changes to "Turntable detected. Keep it turning slowly." Photos are taken at a steady rate.
+- **Pass if**: Continuous mode is detected within 10 seconds. At least 20 photos for one circle. Model built with the same size tolerance as OBJ-10.
+- **Log**: "turntable rhythm: continuous", photo count.
+- **Sev**: S3
+
+#### OBJ-12 Turntable, turning too fast
+- **Env**: Same as OBJ-11.
+- **Pre**: None.
+- **Steps**:
+  1. Start a turntable scan. Tap Start.
+  2. Spin the stand fast: one circle in about 5 seconds.
+  3. Then slow down to normal speed for one more circle. Finish.
+- **Expected**: "Too fast. Turn more slowly." appears while spinning fast and goes away when you slow down.
+- **Pass if**: The warning shows within 2 seconds of spinning fast. No blurry photos are kept from the fast part (the model is not worse than OBJ-11). The app does not crash.
+- **Log**: rhythm changes, photo count.
+- **Sev**: S3
+
+#### OBJ-13 Turntable, three passes
+- **Env**: ITEM-BOX (a small box, about shoe box size) on a plain table
+- **Pre**: None.
+- **Steps**:
+  1. Start a turntable scan. Do pass 1 as in OBJ-10 (object standing normally).
+  2. When "Pass 1 done" shows, tap "Next pass". Tilt or raise the phone on the stand so it looks down more. Do one more circle.
+  3. Tap "Next pass". Lay the box on its side. Do one more circle.
+  4. Tap "Finish and build the model".
+- **Expected**: The instructions for passes 2 and 3 match the on-screen text. The final model has a top and a bottom.
+- **Pass if**: Model built. Top and bottom faces are present (not holes). Width, height and depth each within 1.5 cm or 3 percent of the tape. The height is the real height, not the side the box was lying on in pass 3.
+- **Log**: "turntable finished with N photos in 3 passes".
+- **Sev**: S2 if the size axes are swapped or the model fails. S3 for holes.
+
+#### OBJ-14 Turntable background removal
+- **Env**: Small object on a busy table (newspaper, other items behind it)
+- **Pre**: Build 8 or later.
+- **Steps**:
+  1. Do a one-pass turntable scan as in OBJ-10, but with a cluttered background.
+  2. Finish and build the model. Open "View 3D model".
+  3. Repeat with the plain paper background and compare.
+- **Expected**: The model is the object only. With clutter the model may be a little worse, but not full of background.
+- **Pass if**: No background items or table top are in the model with the plain background. With clutter, at most small fragments. Skipped photos ("no subject found") are under 20 percent with the plain background.
+- **Log**: "turntable reconstruction: N photos, masking each with Vision", count of "no subject found, skipped" lines.
+- **Sev**: S2 if the background is in the model with a plain background. S3 with clutter.
+
+#### OBJ-15 Object polish keeps the main object
+- **Env**: ITEM-CHAIR, or the box with a second small item placed 20 cm away
+- **Pre**: Build 6 or later.
+- **Steps**:
+  1. Scan with "Scan an object (walk around it)". Let the bounding box include a bit of the floor and the second item.
+  2. Finish and wait for the model.
+  3. Open "View 3D model" and look at it from all sides. Read the size shown in the projects list.
+- **Expected**: Only the main object remains. Floor bits and the second item are removed. Chair legs are not cut off.
+- **Pass if**: No floor sheet and no second item. All legs present. Size is width x depth x height with height being the vertical size (gravity aligned), each within 2 cm of the tape.
+- **Log**: "polish: kept A of B triangles, size W x H x D m". A should be a large share of B for a simple object.
+- **Sev**: S2 if part of the main object is removed. S3 if clutter remains.
+
+#### OBJ-16 Object files open elsewhere
+- **Env**: any object from OBJ-10 or OBJ-15
+- **Pre**: Build 6 or later. A PC with a 3D viewer (Windows 3D Viewer or Blender) and, if possible, a slicer for STL.
+- **Steps**:
+  1. Open the object in the projects list and share each file: USDZ, GLB, STL and the textured OBJ zip.
+  2. Open USDZ in Files with Quick Look on the phone.
+  3. Send GLB, STL and the OBJ zip to the PC. Unzip the OBJ zip. Open each file.
+- **Expected**: All four open. USDZ and GLB and OBJ show texture. STL shows shape only.
+- **Pass if**: All four open without errors. Texture is not black or scrambled. The object is upright (not lying on its side) and the size in the viewer matches the app within 1 percent (check in meters).
+- **Log**: "polish: ... files ..." lists the files written. No "failed" lines.
 - **Sev**: S2
 
 ### 2.5 Image and texture capture (TEX)
@@ -1401,6 +1536,20 @@ For every test here, after editing, open RAW MESH and check it did not change. T
 - **Log**: none.
 - **Sev**: S4
 
+#### PROJ-10 Room save is not lost
+- **Env**: ENV-LR
+- **Pre**: Build 8 or later.
+- **Steps**:
+  1. Tap "Scan a room". Scan the whole room for about 90 seconds.
+  2. Tap Done and wait until the save button can be tapped. Tap it.
+  3. Check the project appears at the top of the list on the home screen.
+  4. Start another room scan. After 20 seconds tap Cancel.
+  5. Force quit the app (swipe it away). Open it again.
+- **Expected**: The first scan is saved and opens after relaunch. The cancelled scan does not leave a broken entry in the list.
+- **Pass if**: The saved room opens with its floor plan and wall list after relaunch. No empty or broken project in the list. If saving ever fails, a message "Could not save the scan: ..." is shown. It must never fail silently.
+- **Log**: "room save tapped: walls N", then "saved project ...". For the cancel: "room scan cancelled by user (result ready: false)". No "room save FAILED".
+- **Sev**: S1 if a finished scan is lost.
+
 ### 2.16 Local-first and offline (OFF)
 
 #### OFF-01 Full workflow in Airplane Mode
@@ -1556,6 +1705,19 @@ For every export: save to Files > On My iPhone, copy to the PC over USB or AirDr
 - **Pass if**: File arrives with a sensible name (project name plus date plus format extension).
 - **Log**: export lines.
 - **Sev**: S4
+
+#### EXP-11 Quick scan room exports
+- **Env**: ENV-LR, a room saved with build 4 or later
+- **Pre**: A PC with a web browser, a PDF reader, and a DXF viewer (LibreCAD, or any free online DXF viewer you trust).
+- **Steps**:
+  1. Open the saved room. Go to the Export section.
+  2. Share "Floor plan (PDF)", "Floor plan for CAD (DXF)", "Floor plan (SVG)" and the USDZ 3D model to Files or to the PC.
+  3. Open the PDF. Open the SVG in the browser. Open the DXF in the DXF viewer. Open the USDZ with Quick Look on the phone.
+  4. In the DXF viewer, measure one wall with the viewer's distance tool.
+- **Expected**: All four open. The plan looks the same as in the app.
+- **Pass if**: All open without errors. The DXF wall measures within 1 cm of the wall length shown in the app (the file is to scale, in meters or millimeters as labelled). Walls, doors and windows are on separate layers in the DXF. The PDF has dimensions that can be read when printed on A4 or Letter.
+- **Log**: "saved project ...". No "USDZ export failed" or "floor plan export failed".
+- **Sev**: S2
 
 ---
 
@@ -1830,6 +1992,29 @@ Run these 12 checks on every new build. Total time: under 10 minutes. Use the li
 
 Total: about 9 minutes 45 seconds.
 
+### 5.1 Smoke list for the quick scan builds (4 to 8)
+
+The full list above needs features that are not built yet. Until they are, run this one. It also takes under 10 minutes.
+
+| # | Check | How (short) | Pass if | Time |
+|---|---|---|---|---|
+| 1 | Install and launch | Install the IPA. Tap the icon. | Home screen with three scan buttons and the projects list in under 3 seconds. | 0:30 |
+| 2 | Diagnostics | Tap Diagnostics. | LiDAR mesh, scene depth, RoomPlan, Object Capture and photogrammetry all show supported. | 0:20 |
+| 3 | Self-tests | On the same Diagnostics screen, scroll to the self-test results. | Units, geometry and export suites all show pass, zero failures. | 0:10 |
+| 4 | Old projects | Open one old room and one old object. | Both open. 3D model loads. | 0:40 |
+| 5 | Room scan | "Scan a room". Scan the living room for 60 seconds. Done. Save. | New project at the top of the list. | 1:40 |
+| 6 | Room numbers | Open it. Compare wall W1 and ceiling height with your tape values. | W1 within 2 percent or 50 mm. Ceiling within 30 mm. | 0:40 |
+| 7 | Floor plan | Look at the floor plan. | All walls shown, doors and windows in the right places. | 0:20 |
+| 8 | Room export | Share the PDF to Files and open it. | Opens, plan matches the app. | 0:40 |
+| 9 | Walk-around object | "Scan an object (walk around it)" on the box, one lap. Finish. | Model built. Width within 3 percent. | 2:00 |
+| 10 | Turntable object | Turntable scan of a small item, one pass, stop and go. Finish. | Model built, no background in it. | 2:00 |
+| 11 | Cancel | Start a room scan, tap Cancel after 10 seconds. | Back on home screen, no broken project, no crash. | 0:20 |
+| 12 | Log health | `python tools/phone_log.py usb`. Search for FAILED, failed, error. | No unexplained failures. One "saved project" per save. | 0:45 |
+
+Total: about 10 minutes. To stay under, start check 12 (pulling the log) while check 10 builds its model. Model building in checks 9 and 10 can run long on big objects, so use small ones.
+
+### 5.2 Build 1 smoke list
+
 For Build 1 (capability probe only), the smoke list is: launch (1), probe screen shows ARKit mesh, scene depth, RoomPlan, Object Capture and photogrammetry as supported (the iPhone 13 Pro Max supports all of these), log has a `capabilities:` line (12), and background and return does not crash (10).
 
 ---
@@ -1895,7 +2080,7 @@ Tips:
 | Scanning modes | MODE-01 to MODE-07 | 7 |
 | Room scanning | ROOM-01 to ROOM-12 | 12 |
 | House / building | HOUSE-01 to HOUSE-09 | 9 |
-| Object scanning | OBJ-01 to OBJ-09 | 9 |
+| Object scanning | OBJ-01 to OBJ-16 | 16 |
 | Image / texture | TEX-01 to TEX-06 | 6 |
 | Live scanning | LIVE-01 to LIVE-10 | 10 |
 | Scan quality | QUAL-01 to QUAL-05 | 5 |
@@ -1906,13 +2091,13 @@ Tips:
 | 2D floor plan | PLAN-01 to PLAN-06 | 6 |
 | Floor plan editing | PEDIT-01 to PEDIT-09 | 9 |
 | 3D editing | EDIT3D-01 to EDIT3D-06 | 6 |
-| Project system | PROJ-01 to PROJ-09 | 9 |
+| Project system | PROJ-01 to PROJ-10 | 10 |
 | Local-first / offline | OFF-01 to OFF-04 | 4 |
-| Exports | EXP-01 to EXP-10 | 10 |
+| Exports | EXP-01 to EXP-11 | 11 |
 | Performance and reliability | PERF-01 to PERF-31 | 31 |
-| **Total** | | **157** |
+| **Total** | | **166** |
 
-Plus the measurement accuracy protocol (section 3) and the 12-check smoke list (section 5).
+Plus the measurement accuracy protocol (section 3) and the 12-check smoke lists (section 5 and 5.1).
 
 ## 8. Open questions from the spec
 
@@ -1928,3 +2113,5 @@ These points are unclear in `docs/SPEC.txt` and affect how some tests are judged
 8. Missing areas and the percentages on the quality screen have no definition, and it is not said whether a low score should ever block Finish.
 9. "Camera frames where permitted" does not set a storage budget. Raw frames for a house can be many gigabytes.
 10. Room mode lists four views (REALISTIC, 3D CLEAN, FLOOR PLAN, RAW MESH) and the texture section lists five display modes (PHOTO REALISTIC, TEXTURED, SOLID COLOR, WIREFRAME, RAW MESH). It is not said how the two sets relate.
+11. Turntable object scanning (phone still, object turns) was built in builds 7 and 8, but the spec only describes walking around the object. It is not said whether it is a permanent mode or what its accuracy target is. OBJ-10 to OBJ-14 use the object mode tolerances.
+12. The room screen in builds 4 to 8 says measurements are "typically within about 1 to 2 percent". The spec has no number, and section 3.7 allows more for long walls. The wording should match the thresholds that are finally agreed.
