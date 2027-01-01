@@ -334,6 +334,7 @@ enum HoleFill {
 
     /// Cosine of the largest angle of triangle (a, b, c) (the smallest corner cosine).
     private static func worstCosine(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ c: SIMD2<Double>) -> Double {
+        /// Cosine of the corner at `o` between the edges to `p` and `q` (-1 when degenerate).
         func cosine(_ o: SIMD2<Double>, _ p: SIMD2<Double>, _ q: SIMD2<Double>) -> Double {
             let e1 = p - o, e2 = q - o
             let lengths = simd_length(e1) * simd_length(e2)
